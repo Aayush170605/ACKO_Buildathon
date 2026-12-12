@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClaimDesk Ops — Claims queue</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#" onclick="show('home');return false;">ClaimDesk <small>Ops</small></a>
+    <nav>
+      <button id="nav-home" class="active" onclick="show('home')">Home</button>
+      <button id="nav-queue" onclick="show('queue')">Claims queue</button>
+      <button id="nav-log" onclick="show('log')">Audit log</button>
+      <button id="nav-copilot" onclick="show('copilot')">✨ Copilot log</button>
+    </nav>
+    <div class="who">
+      <button class="who-chip" id="who-chip" onclick="show('home')" title="Switch surveyor"></button>
+      <button class="btn-reset" onclick="resetDb()" title="Restore the original data kit (removes every other claim)">Reset DB</button>
+    </div>
+  </header>
+
+  <!-- ===================== HOME ===================== -->
+  <section id="view-home" class="view home">
+    <h1 class="quote-1">Claim 200 of the day shouldn't feel like claim 200 😮‍💨</h1>
+    <h2 class="quote-2">Lucky for you, the queue sorts itself ☕</h2>
+    <p class="hero-sub">Every claim arrives ranked by priority, with the engine's verdict, the payout and its SLA clock. You make the call — we did the digging.</p>
+
+    <div class="home-grid">
+      <div class="signin">
+        <h3>Who's working the queue today?</h3>
+        <div class="people" id="people"></div>
+        <p class="role-note" id="role-note"></p>
+        <button class="btn btn-wide" onclick="show('queue')">Open the queue →</button>
+      </div>
+      <div class="stats" id="stats"></div>
+    </div>
+  </section>
+
+  <!-- ===================== QUEUE ===================== -->
+  <section id="view-queue" class="view wide hidden">
+    <div id="viewonly-banner" class="viewonly hidden"></div>
+    <div id="queue-view">
+      <div class="queue-head">
+        <h1>Claims queue</h1>
+        <div class="tools">
+          <input id="search" placeholder="Search claim, policy, name, car…" oninput="renderTable()" />
+          <select id="type-filter" onchange="renderTable()" title="Claim type">
+            <option value="">All types</option>
+            <option value="accident">Accident</option><option value="theft">Theft</option>
+            <option value="flood">Flood</option><option value="glass">Glass</option><option value="fire">Fire</option>
+          </select>
+          <select id="sort" onchange="renderTable()" title="Sort">
+            <option value="priority">Sort: priority</option>
+            <option value="sla">Sort: SLA time left</option>
+            <option value="payout">Sort: payout, high → low</option>
+            <option value="newest">Sort: newest first</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="lanes" id="lanes"></div>
+
+      <details class="rank-legend" id="rank-legend">
+        <summary>How we rank the queue <span class="muted">— first match wins, top to bottom</span></summary>
+        <table class="legend-table">
+          <thead><tr><th>Priority</th><th>A claim lands here when…</th><th>Why it comes first</th></tr></thead>
+          <tbody>
+            <tr><td><span class="pbadge p1">P1</span> <b>Overdue</b></td><td>It's in review (new, manual, senior or reject-recommended) for more than <b>48 hours</b>.</td><td>We've broken our promise to the customer and the ops lead has been alerted (SLA rule S3).</td></tr>
+            <tr><td><span class="pbadge p2">P2</span> <b>Due soon</b></td><td>It's in review and breaches the 48-hour SLA within <b>12 hours</b>.</td><td>Clear it now and it never becomes P1.</td></tr>
+            <tr><td><span class="pbadge p3">P3</span> <b>High stakes</b></td><td>Senior review: <b>theft</b>, total-loss candidate (estimate &gt; 75% of IDV) or payout <b>&gt; ₹1,00,000</b> (rule R4).</td><td>The most money at stake, and a senior must sign off.</td></tr>
+            <tr><td><span class="pbadge p4">P4</span> <b>Risk check</b></td><td>The engine recommends <b>rejection</b> (R1/R2), or there's a fraud signal: early claim, late intimation, possible duplicate (R5).</td><td>Never auto-rejected: a person must confirm with a written reason before the customer hears anything.</td></tr>
+            <tr><td><span class="pbadge p5">P5</span> <b>Ready to decide</b></td><td>Manual review with no danger flags — including garage <b>quotations to price</b>.</td><td>Usually quick: price it or approve it and move on.</td></tr>
+            <tr><td><span class="pbadge p6">P6</span> <b>Waiting on customer</b></td><td>Documents pending or the customer is deciding on the no-claim-bonus advice.</td><td>Nothing for us to do yet — reminders and auto-close run on their own (S1/S2).</td></tr>
+          </tbody>
+        </table>
+        <p class="muted legend-foot">Inside a priority: least SLA time left first, then the biggest payout. Approved, settled and closed claims have no priority — they live in their own tabs.</p>
+      </details>
+
+      <div class="tabs" id="tabs"></div>
+      <div id="table-wrap"></div>
+    </div>
+    <div id="detail-view" class="hidden"></div>
+  </section>
+
+  <!-- ===================== AUDIT LOG ===================== -->
+  <section id="view-log" class="view wide hidden">
+    <div class="queue-head">
+      <h1>Audit log</h1>
+      <select id="log-filter" onchange="renderAuditLog()" title="Filter by who acted">
+        <option value="">Everyone</option>
+        <option value="Aayush">Aayush</option>
+        <option value="Vaibhav">Vaibhav</option>
+        <option value="engine">Engine</option>
+        <option value="customer">Customers</option>
+        <option value="copilot">Copilot</option>
+      </select>
+    </div>
+    <p class="muted" style="margin:0 0 12px">Every change on every claim, newest first — who, when, from → to, and the note. Click a row to open the claim.</p>
+    <div id="log-wrap"><div class="empty">Loading…</div></div>
+  </section>
+
+  <!-- ===================== COPILOT LOG (Level 3B) ===================== -->
+  <section id="view-copilot" class="view wide hidden">
+    <div class="queue-head">
+      <h1>✨ Copilot log</h1>
+      <button class="btn btn-sm btn-ghost" onclick="showPrompt()">Show the prompt & tools</button>
+    </div>
+    <p class="muted" style="margin:0 0 6px">Every review the claims copilot ran: who asked, every tool it called, its draft, the server's checks on that draft, and what the surveyor did with it. Click a row for the full trace.</p>
+    <p class="sm" id="cplog-config" style="margin:0 0 12px"></p>
+    <div id="cplog-prompt" class="box hidden" style="margin-bottom:14px"></div>
+    <div id="cplog-wrap"><div class="empty">Loading…</div></div>
+  </section>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js"></script>
+  <script src="copilot.js"></script>
+</body>
+</html>

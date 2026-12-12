@@ -1,0 +1,16 @@
+{
+  "_note": "Ours, not part of the data kit. Synthetic contact details for each garage in garages.json (same garage_id), shown to customers who still need a garage. Phone numbers and addresses are made up for the demo.",
+  "contacts": {
+    "G-01": {"area": "Silk Board Junction", "address": "14, Hosur Road, near Silk Board flyover, Bengaluru 560068", "phone": "+91 98450 31742", "hours": "Mon–Sat, 9 am – 7 pm"},
+    "G-02": {"area": "Hebbal", "address": "22/3, Bellary Road, opposite Hebbal lake, Bengaluru 560024", "phone": "+91 99016 58230", "hours": "Mon–Sat, 9:30 am – 6:30 pm"},
+    "G-03": {"area": "Baner", "address": "Plot 7, Baner–Pashan Link Road, Pune 411045", "phone": "+91 97654 20918", "hours": "Mon–Sat, 9 am – 7 pm"},
+    "G-04": {"area": "Gachibowli", "address": "3-41, Old Mumbai Highway, Gachibowli, Hyderabad 500032", "phone": "+91 98490 77315", "hours": "Mon–Sun, 9 am – 8 pm"},
+    "G-05": {"area": "OMR, Thoraipakkam", "address": "118, Rajiv Gandhi Salai (OMR), Thoraipakkam, Chennai 600097", "phone": "+91 94440 61287", "hours": "Mon–Sat, 8:30 am – 7 pm"},
+    "G-06": {"area": "Okhla Phase II", "address": "B-56, Okhla Industrial Area Phase II, New Delhi 110020", "phone": "+91 98110 43596", "hours": "Mon–Sat, 9 am – 7 pm"},
+    "G-07": {"area": "Andheri East", "address": "Unit 4, Marol Naka, Andheri–Kurla Road, Mumbai 400059", "phone": "+91 98200 85461", "hours": "Mon–Sat, 9 am – 8 pm"},
+    "G-08": {"area": "Salt Lake Sector V", "address": "EP-9, Sector V, Salt Lake City, Kolkata 700091", "phone": "+91 98300 27649", "hours": "Mon–Sat, 10 am – 7 pm"},
+    "G-09": {"area": "Malviya Nagar", "address": "D-12, Malviya Industrial Area, Jaipur 302017", "phone": "+91 94140 39872", "hours": "Mon–Sat, 9 am – 7 pm"},
+    "G-10": {"area": "SG Highway", "address": "Near Thaltej Cross Roads, SG Highway, Ahmedabad 380054", "phone": "+91 98250 64103", "hours": "Mon–Sun, 9 am – 8 pm"},
+    "G-11": {"area": "Edappally", "address": "NH 66 Bypass, near Lulu Mall, Edappally, Kochi 682024", "phone": "+91 94470 52986", "hours": "Mon–Sat, 9 am – 6:30 pm"}
+  }
+}

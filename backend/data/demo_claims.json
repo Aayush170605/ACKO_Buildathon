@@ -1,0 +1,121 @@
+{
+  "_note": "Synthetic demo claims (ours, not part of the data kit) for the customer app's 'pick a sample customer' dropdowns, one per stage. Inserted into claims.db by hand ONCE on 12 Dec 2026; never re-created on restart or reset. POST /api/admin/reset restores seed_claims.json exactly, which removes them.",
+  "claims": [
+    {
+      "claim_id": "CL-0901",
+      "demo_label": "Approved instantly · cashless repair",
+      "policy_no": "MP-1001",
+      "claim_type": "accident",
+      "incident_date": "2026-12-05",
+      "reported_at": "2026-12-05T18:40:00",
+      "garage_id": "G-01",
+      "description": "Scraped the front bumper on a basement pillar while parking.",
+      "declarations": {"driver_had_valid_licence": true, "alcohol_involved": false, "commercial_use": false, "cause": "collision"},
+      "documents_submitted": ["RC", "DRIVING_LICENCE", "REPAIR_ESTIMATE", "PHOTOS"],
+      "estimate": [
+        {"item": "Front bumper", "part_type": "plastic", "amount_inr": 6000},
+        {"item": "Paint", "part_type": "paint", "amount_inr": 2000},
+        {"item": "Labour", "part_type": "labour", "amount_inr": 1500}
+      ],
+      "status": "FAST_TRACK_APPROVED",
+      "status_updated_at": "2026-12-05T18:41:00",
+      "reminders_sent": 0,
+      "last_reminder_at": null,
+      "approved_amount_inr": 8500,
+      "flags": [],
+      "engine_reason": "R7: payout ₹8,500 ≤ ₹25,000 at a network garage → fast track",
+      "events": [
+        {"at": "2026-12-05T18:41:00", "actor": "engine", "action": "STATUS_CHANGE", "from_status": "NEW", "to_status": "FAST_TRACK_APPROVED",
+         "note": "Payout ₹8,500 is under ₹25,000 and Silk Board Motors is a network garage, so it was approved straight away. Zero-dep add-on: no depreciation."},
+        {"at": "2026-12-06T10:15:00", "actor": "ops:Vaibhav", "action": "NOTE",
+         "note": "Garage confirmed the car is in. Repairs expected by 9 Dec. Nothing to pay at the garage."}
+      ]
+    },
+    {
+      "claim_id": "CL-0902",
+      "demo_label": "Waiting for your OK · no-claim bonus advice",
+      "policy_no": "MP-1006",
+      "claim_type": "accident",
+      "incident_date": "2026-12-08",
+      "reported_at": "2026-12-08T20:10:00",
+      "garage_id": "G-01",
+      "description": "Reversed into a low wall; small dent and scratch on the rear bumper.",
+      "declarations": {"driver_had_valid_licence": true, "alcohol_involved": false, "commercial_use": false, "cause": "collision"},
+      "documents_submitted": ["RC", "DRIVING_LICENCE", "REPAIR_ESTIMATE", "PHOTOS"],
+      "estimate": [
+        {"item": "Rear bumper", "part_type": "plastic", "amount_inr": 4000},
+        {"item": "Paint", "part_type": "paint", "amount_inr": 2000}
+      ],
+      "status": "CUSTOMER_CONFIRMATION_PENDING",
+      "status_updated_at": "2026-12-08T20:11:00",
+      "reminders_sent": 0,
+      "last_reminder_at": null,
+      "approved_amount_inr": null,
+      "flags": ["NCB_ADVISORY"],
+      "engine_reason": "R6: payout ₹2,500 < ₹4,000 no-claim bonus at stake → customer to confirm",
+      "events": [
+        {"at": "2026-12-08T20:11:00", "actor": "engine", "action": "STATUS_CHANGE", "from_status": "NEW", "to_status": "CUSTOMER_CONFIRMATION_PENDING",
+         "note": "You'd receive about ₹2,500, but claiming resets your 50% no-claim bonus (worth ₹4,000 at renewal). We've paused so you can decide."}
+      ]
+    },
+    {
+      "claim_id": "CL-0903",
+      "demo_label": "Needs a document from you",
+      "policy_no": "MP-1012",
+      "claim_type": "accident",
+      "incident_date": "2026-12-06",
+      "reported_at": "2026-12-06T11:30:00",
+      "garage_id": "G-11",
+      "description": "A scooter brushed past and dented the front left door at a signal.",
+      "declarations": {"driver_had_valid_licence": true, "alcohol_involved": false, "commercial_use": false, "cause": "collision"},
+      "documents_submitted": ["RC", "DRIVING_LICENCE", "PHOTOS"],
+      "estimate": [
+        {"item": "Front left door", "part_type": "metal", "amount_inr": 7000},
+        {"item": "Labour", "part_type": "labour", "amount_inr": 2000}
+      ],
+      "status": "DOCS_PENDING",
+      "status_updated_at": "2026-12-06T11:31:00",
+      "reminders_sent": 1,
+      "last_reminder_at": "2026-12-09T11:31:00",
+      "approved_amount_inr": null,
+      "flags": [],
+      "engine_reason": "R3: repair estimate missing → waiting for documents",
+      "events": [
+        {"at": "2026-12-06T11:31:00", "actor": "engine", "action": "STATUS_CHANGE", "from_status": "NEW", "to_status": "DOCS_PENDING",
+         "note": "Everything looks fine, we just need the repair estimate from the garage."},
+        {"at": "2026-12-09T11:31:00", "actor": "sla", "action": "NOTE",
+         "note": "Reminder sent: please share the repair estimate so we can finish your claim."}
+      ]
+    },
+    {
+      "claim_id": "CL-0904",
+      "demo_label": "Being reviewed by our team",
+      "policy_no": "MP-1003",
+      "claim_type": "accident",
+      "incident_date": "2026-11-25",
+      "reported_at": "2026-12-04T09:15:00",
+      "garage_id": "G-04",
+      "description": "Hit a pothole and the divider on ORR at night; front bumper and headlamp damaged. Was travelling, so reported late.",
+      "declarations": {"driver_had_valid_licence": true, "alcohol_involved": false, "commercial_use": false, "cause": "collision"},
+      "documents_submitted": ["RC", "DRIVING_LICENCE", "REPAIR_ESTIMATE", "PHOTOS"],
+      "estimate": [
+        {"item": "Front bumper", "part_type": "plastic", "amount_inr": 9000},
+        {"item": "Headlamp", "part_type": "glass", "amount_inr": 6000},
+        {"item": "Labour", "part_type": "labour", "amount_inr": 2500}
+      ],
+      "status": "MANUAL_REVIEW",
+      "status_updated_at": "2026-12-04T09:16:00",
+      "reminders_sent": 0,
+      "last_reminder_at": null,
+      "approved_amount_inr": null,
+      "flags": ["LATE_INTIMATION"],
+      "engine_reason": "R5: reported 9 days after the incident (limit 7) → manual review",
+      "events": [
+        {"at": "2026-12-04T09:16:00", "actor": "engine", "action": "STATUS_CHANGE", "from_status": "NEW", "to_status": "MANUAL_REVIEW",
+         "note": "Reported 9 days after the incident, so a person checks it before approval. This is routine."},
+        {"at": "2026-12-05T14:20:00", "actor": "ops:Aayush", "action": "NOTE",
+         "note": "Asked the garage for close-up photos of the bumper. Should be quick."}
+      ]
+    }
+  ]
+}

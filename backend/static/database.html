@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ClaimDesk — Live database</title>
+<style>
+  :root { --primary:#8E1EA2; --secondary:#C654C3; --tertiary:#FFC0DE; --surface:#FFF4FA; --white:#FFFFFF; --ink:#2B0B31; --muted:#6E5573; --line:#F6D9EA; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Inter",-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--surface); color:var(--ink); }
+  header { position:sticky; top:0; z-index:5; background:var(--primary); color:var(--white); padding:12px 22px; display:flex; gap:14px; align-items:center; flex-wrap:wrap; }
+  .brand { font-weight:800; font-size:1.1rem; display:flex; align-items:center; gap:10px; }
+  .mark { width:30px; height:30px; border-radius:9px; background:var(--tertiary); color:var(--primary); display:grid; place-items:center; font-weight:900; }
+  .path { font-size:.78rem; opacity:.85; font-family:ui-monospace,Menlo,monospace; }
+  .live { margin-left:auto; display:flex; align-items:center; gap:8px; font-size:.85rem; cursor:pointer; user-select:none; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--tertiary); }
+  .live.on .dot { background:var(--white); animation:pulse 1.4s infinite; }
+  @keyframes pulse { 50% { box-shadow:0 0 0 6px rgba(255,255,255,0); } 0% { box-shadow:0 0 0 0 rgba(255,255,255,.7); } }
+  .wrap { display:grid; grid-template-columns:230px 1fr; gap:18px; padding:18px 22px; max-width:1500px; margin:0 auto; }
+  aside .card, main .card { background:var(--white); border-radius:14px; box-shadow:0 8px 24px rgba(142,30,162,.1); padding:14px; margin-bottom:14px; }
+  h2 { margin:0 0 10px; font-size:.78rem; text-transform:uppercase; letter-spacing:.08em; color:var(--primary); }
+  .tbl { display:flex; justify-content:space-between; width:100%; background:none; border:0; padding:8px 10px; border-radius:9px; cursor:pointer; font-size:.92rem; color:var(--ink); font-family:inherit; }
+  .tbl:hover { background:var(--surface); }
+  .tbl.on { background:var(--primary); color:var(--white); }
+  .tbl .n { background:var(--tertiary); color:var(--ink); border-radius:9px; padding:0 7px; font-size:.78rem; }
+  .btn { background:var(--primary); color:var(--white); border:0; border-radius:9px; padding:8px 14px; cursor:pointer; font-weight:600; font-size:.88rem; font-family:inherit; }
+  .btn:hover { background:var(--secondary); }
+  .btn.ghost { background:var(--white); color:var(--primary); border:1.5px solid var(--primary); }
+  .btn.sm { padding:5px 10px; font-size:.8rem; }
+  .toolbar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+  .toolbar h1 { margin:0; font-size:1.25rem; color:var(--primary); }
+  .toolbar input { padding:8px 12px; border:1.5px solid var(--line); border-radius:999px; min-width:240px; font-size:.9rem; }
+  .hint { font-size:.8rem; color:var(--muted); }
+  .grid { overflow:auto; max-height:62vh; border-radius:10px; border:1px solid var(--line); }
+  table { border-collapse:collapse; width:100%; font-size:.8rem; background:var(--white); }
+  th { position:sticky; top:0; background:var(--tertiary); text-align:left; padding:7px 9px; font-size:.72rem; white-space:nowrap; z-index:1; }
+  th .pk { color:var(--primary); }
+  td { padding:6px 9px; border-bottom:1px solid var(--surface); max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:top; }
+  td.cell { cursor:text; }
+  td.cell:hover { outline:1px dashed var(--secondary); }
+  td[contenteditable="true"] { white-space:pre-wrap; max-width:none; outline:2px solid var(--primary); background:var(--surface); }
+  td.null { color:var(--muted); font-style:italic; }
+  tr.flash td { animation:flash 2s ease-out; }
+  @keyframes flash { from { background:var(--tertiary); } to { background:transparent; } }
+  .del { background:none; border:0; cursor:pointer; color:var(--muted); font-size:.95rem; }
+  .del:hover { color:var(--primary); }
+  .addrow { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:8px; margin-top:10px; }
+  .addrow label { font-size:.72rem; color:var(--muted); display:flex; flex-direction:column; gap:2px; }
+  .addrow input { padding:6px 8px; border:1.5px solid var(--line); border-radius:7px; font-size:.82rem; }
+  textarea { width:100%; min-height:70px; font-family:ui-monospace,Menlo,monospace; font-size:.85rem; padding:10px; border:1.5px solid var(--line); border-radius:10px; }
+  .msg { font-size:.85rem; font-weight:600; color:var(--primary); min-height:1.2em; margin:6px 0 0; }
+  .check { font-size:.82rem; padding:6px 0; border-bottom:1px solid var(--surface); }
+  .check b { color:var(--primary); }
+  .ok { color:var(--primary); font-weight:700; }
+  .bad { background:var(--tertiary); padding:0 6px; border-radius:6px; font-weight:700; }
+  .examples { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; }
+  details summary { cursor:pointer; color:var(--secondary); font-weight:600; font-size:.88rem; margin-top:10px; }
+  @media (max-width:800px) { .wrap { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="mark">C</span>ClaimDesk · Live database</div>
+  <span class="path" id="path"></span>
+  <div class="live on" id="live" title="Re-read the table every 3 seconds"><span class="dot"></span><span id="live-txt">Live · refreshing every 3s</span></div>
+</header>
+
+<div class="wrap">
+  <aside>
+    <div class="card"><h2>Tables</h2><div id="tables"></div></div>
+    <div class="card">
+      <h2>Data folder check</h2>
+      <p class="hint" style="margin-top:0">Compares backend/data/*.json with what's actually in the DB.</p>
+      <div id="checks"></div>
+      <button class="btn sm" onclick="dataCheck()">Run check</button>
+    </div>
+  </aside>
+
+  <main>
+    <div class="card">
+      <div class="toolbar">
+        <h1 id="t-name">—</h1>
+        <span class="hint" id="t-count"></span>
+        <input id="search" placeholder="Search any column…" oninput="debouncedLoad()" />
+        <span class="hint">Double-click a cell to edit · Enter saves · Esc cancels · type NULL for empty</span>
+      </div>
+      <div class="grid" id="grid"></div>
+      <p class="msg" id="msg"></p>
+      <details id="add-box"><summary>+ Add a row</summary><div class="addrow" id="addrow"></div>
+        <button class="btn sm" style="margin-top:8px" onclick="insertRow()">Insert row</button></details>
+    </div>
+
+    <div class="card">
+      <h2>Run SQL</h2>
+      <div class="examples">
+        <button class="btn ghost sm" onclick="ex(`SELECT claim_id, policy_no, status, engine_reason FROM claims WHERE status IN ('NEW','DOCS_PENDING','MANUAL_REVIEW','SENIOR_REVIEW','CUSTOMER_CONFIRMATION_PENDING','REJECT_RECOMMENDED') ORDER BY status_updated_at`)">Needs action</button>
+        <button class="btn ghost sm" onclick="ex(`SELECT c.claim_id, p.holder_first_name, p.make_model, c.status, c.reported_at FROM claims c JOIN policies p USING (policy_no) ORDER BY c.reported_at DESC LIMIT 10`)">Latest claims + customer</button>
+        <button class="btn ghost sm" onclick="ex(`SELECT at, claim_id, actor, action, from_status, to_status, note FROM claim_events ORDER BY id DESC LIMIT 20`)">Audit trail (latest)</button>
+        <button class="btn ghost sm" onclick="ex(`SELECT status, COUNT(*) AS n FROM claims GROUP BY status ORDER BY n DESC`)">Claims by status</button>
+      </div>
+      <textarea id="sql" placeholder="SELECT * FROM policies"></textarea>
+      <button class="btn" style="margin-top:8px" onclick="runSql()">Run</button>
+      <p class="msg" id="sql-msg"></p>
+      <div class="grid" id="sql-out" style="max-height:40vh"></div>
+    </div>
+  </main>
+</div>
+
+<script>
+let tables = [], current = "claims", meta = null, snapshot = {}, editing = false, live = true;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : `HTTP ${r.status}`);
+  return d;
+}
+
+async function loadTables() {
+  const d = await api("/api/db/tables");
+  tables = d.tables;
+  $("path").textContent = d.db_file;
+  $("tables").innerHTML = tables.map(t =>
+    `<button class="tbl ${t.name === current ? "on" : ""}" onclick="pick('${t.name}')"><span>${t.name}</span><span class="n">${t.count}</span></button>`).join("");
+}
+
+function pick(name) { current = name; snapshot = {}; $("search").value = ""; loadTables(); loadRows(true); }
+
+const rowKey = (row, pk) => pk.map(k => row[k]).join("|") || JSON.stringify(row);
+
+async function loadRows(first = false) {
+  if (editing) return;
+  try {
+    const d = await api(`/api/db/table/${current}?q=${encodeURIComponent($("search").value)}`);
+    meta = tables.find(t => t.name === current) || { columns: d.columns.map(n => ({ name: n, type: "" })), pk: d.pk };
+    $("t-name").textContent = current;
+    $("t-count").textContent = `${d.total} row${d.total === 1 ? "" : "s"}${d.total > d.rows.length ? ` (showing ${d.rows.length})` : ""}`;
+    const prev = snapshot; snapshot = {};
+    $("grid").innerHTML = `<table><thead><tr><th></th>${d.columns.map(c => `<th>${d.pk.includes(c) ? '<span class="pk">🔑 </span>' : ""}${c}</th>`).join("")}</tr></thead><tbody>${
+      d.rows.map((row, i) => {
+        const key = rowKey(row, d.pk), json = JSON.stringify(row);
+        snapshot[key] = json;
+        const changed = !first && prev[key] !== json;  // new or modified since last refresh
+        return `<tr data-i="${i}" class="${changed ? "flash" : ""}"><td><button class="del" title="Delete row" onclick="delRow(${i})">🗑</button></td>${
+          d.columns.map(c => row[c] === null ? `<td class="cell null" data-c="${c}">NULL</td>` : `<td class="cell" data-c="${c}" title="${esc(row[c])}">${esc(row[c])}</td>`).join("")}</tr>`;
+      }).join("") || `<tr><td colspan="${d.columns.length + 1}" class="hint">No rows</td></tr>`}</tbody></table>`;
+    $("grid")._rows = d.rows;
+    if (first) buildAddRow(d.columns);
+    loadTables();
+  } catch (e) { $("msg").textContent = "⚠ " + e.message; }
+}
+
+function coerce(col, raw) {
+  const t = (meta.columns.find(c => c.name === col) || {}).type.toUpperCase();
+  if (raw.trim().toUpperCase() === "NULL") return null;
+  if (t.includes("INT") || t.includes("BOOL")) { const n = Number(raw); if (!Number.isNaN(n) && raw.trim() !== "") return n; }
+  if (t.includes("FLOAT") || t.includes("REAL")) { const n = Number(raw); if (!Number.isNaN(n)) return n; }
+  return raw;
+}
+
+$("grid").addEventListener("dblclick", e => {
+  const td = e.target.closest("td.cell");
+  if (!td || editing) return;
+  editing = true;
+  const tr = td.parentElement, row = $("grid")._rows[+tr.dataset.i], col = td.dataset.c;
+  td.contentEditable = "true"; td.textContent = row[col] === null ? "" : row[col]; td.focus();
+  document.getSelection().selectAllChildren(td);
+  const done = async save => {
+    td.contentEditable = "false"; editing = false;
+    td.onkeydown = td.onblur = null;
+    if (save) {
+      const value = coerce(col, td.textContent);
+      const pk = Object.fromEntries(meta.pk.map(k => [k, row[k]]));
+      try { await api(`/api/db/table/${current}/update`, { pk, values: { [col]: value } }); $("msg").textContent = `✓ ${current}.${col} saved for ${Object.values(pk).join(", ")}`; }
+      catch (err) { $("msg").textContent = "⚠ " + err.message; }
+    }
+    loadRows();
+  };
+  td.onkeydown = ev => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); done(true); } if (ev.key === "Escape") done(false); };
+  td.onblur = () => done(true);
+});
+
+async function delRow(i) {
+  const row = $("grid")._rows[i];
+  const pk = Object.fromEntries(meta.pk.map(k => [k, row[k]]));
+  if (!confirm(`Delete ${current} row ${Object.values(pk).join(", ")}?${current === "claims" ? "\nIts audit-trail events are deleted too." : ""}`)) return;
+  try { await api(`/api/db/table/${current}/delete`, { pk }); $("msg").textContent = "✓ deleted"; loadRows(); }
+  catch (e) { $("msg").textContent = "⚠ " + e.message; }
+}
+
+function buildAddRow(cols) {
+  $("addrow").innerHTML = cols.map(c => `<label>${c}<input data-c="${c}" placeholder="${(meta.columns.find(x => x.name === c) || {}).type || ""}"></label>`).join("");
+}
+
+async function insertRow() {
+  const values = {};
+  document.querySelectorAll("#addrow input").forEach(i => { if (i.value !== "") values[i.dataset.c] = coerce(i.dataset.c, i.value); });
+  try { await api(`/api/db/table/${current}/insert`, { values }); $("msg").textContent = "✓ row inserted"; document.querySelectorAll("#addrow input").forEach(i => (i.value = "")); loadRows(); }
+  catch (e) { $("msg").textContent = "⚠ " + e.message; }
+}
+
+function ex(sql) { $("sql").value = sql; runSql(); }
+async function runSql() {
+  $("sql-msg").textContent = ""; $("sql-out").innerHTML = "";
+  try {
+    const d = await api("/api/db/sql", { sql: $("sql").value });
+    if (d.rows) {
+      $("sql-msg").textContent = `${d.rows.length} row(s)`;
+      $("sql-out").innerHTML = `<table><thead><tr>${d.columns.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${
+        d.rows.map(r => `<tr>${d.columns.map(c => r[c] === null ? `<td class="null">NULL</td>` : `<td title="${esc(r[c])}">${esc(r[c])}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+    } else { $("sql-msg").textContent = `✓ ${d.rowcount} row(s) changed`; loadRows(); }
+  } catch (e) { $("sql-msg").textContent = "⚠ " + e.message; }
+}
+
+async function dataCheck() {
+  try {
+    const d = await api("/api/db/data-check");
+    $("checks").innerHTML = d.checks.map(c => `<div class="check"><b>${c.file}</b> → ${c.table}<br>
+      ${c.ok ? `<span class="ok">✓ all ${c.in_file} records match</span>` : `<span class="bad">${c.missing.length} missing · ${c.changed.length} changed</span>`}
+      <span class="hint">· ${c.in_db} rows in DB</span>
+      ${c.missing.length ? `<div class="hint">missing: ${c.missing.join(", ")}</div>` : ""}
+      ${c.changed.map(x => `<div class="hint">${x.id}: ${esc(x.diffs.join("; "))}</div>`).join("")}</div>`).join("");
+  } catch (e) { $("checks").innerHTML = `<p class="msg">⚠ ${esc(e.message)}</p>`; }
+}
+
+let t; function debouncedLoad() { clearTimeout(t); t = setTimeout(() => loadRows(true), 250); }
+$("live").onclick = () => { live = !live; $("live").classList.toggle("on", live); $("live-txt").textContent = live ? "Live · refreshing every 3s" : "Paused · click to resume"; };
+setInterval(() => { if (live) loadRows(); }, 3000);
+
+loadTables().then(() => loadRows(true));
+dataCheck();
+</script>
+</body>
+</html>

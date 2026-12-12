@@ -1,0 +1,3 @@
+cd /Users/aayushsharda/DEV/ACKO_Buildathon && source venv/bin/activate && uvicorn backend.main:app --port 8000   # Backend + DB :8000
+cd /Users/aayushsharda/DEV/ACKO_Buildathon && node customer-app/server.js   # Customer app :3000
+cd /Users/aayushsharda/DEV/ACKO_Buildathon && node ops-app/server.js   # Ops app :3001
