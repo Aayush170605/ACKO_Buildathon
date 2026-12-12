@@ -308,3 +308,7 @@ code.tool { background: var(--white); border: 1px solid var(--line); border-radi
 .cplog-detail td { background: var(--surface); cursor: default; }
 .cp-steps.log { margin: 0 0 8px; }
 @media (max-width: 900px) { .cp-stats { grid-template-columns: repeat(3, 1fr); } .cp-start, .cp-askrow { flex-direction: column; } }
+.cp-guide { margin-top: 10px; background: var(--surface); border-radius: 10px; padding: 8px 12px; font-size: 14.5px; }
+.cp-guide summary { cursor: pointer; font-weight: 700; color: var(--primary); }
+.cp-guide ol { margin: 8px 0 4px; padding-left: 20px; line-height: 1.5; }
+.cp-guide li { margin: 3px 0; }

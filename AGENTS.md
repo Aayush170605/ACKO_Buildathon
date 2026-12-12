@@ -51,7 +51,7 @@ ops-app (3001, Express static) ───────┘
 - DB: SQLite via SQLAlchemy, seeded from `data/seed_claims.json`
 - Frontends: plain HTML/CSS/vanilla JS (no framework), each served by a tiny Node Express server on 3000 and 3001
 - Rules engine (Level 2): plain Python only, never an LLM
-- LLM (Level 3 only): Groq OpenAI-compatible API (`openai/gpt-oss-120b`) by default, ACKO gateway `https://lpu-hack.ackodev.com/openai` as alternative (`LLM_PROVIDER=acko`); key in `.env` (never in code)
+- LLM (Level 3 only): Groq OpenAI-compatible API (`openai/gpt-oss-120b`); key in `.env` (never in code)
 
 ## Repo layout (planned)
 ```
@@ -178,7 +178,7 @@ Startup: empty DB (fresh clone) → seeded from the data kit only (no synthetic 
 
 ### Level 3 (20%) — option 3B, claims reviewer copilot (ops side, NOT 3A)
 - [x] CP14 (12 Dec): `backend/agent.py` + `ops-app/copilot.js`
-  - **LLM:** Groq OpenAI-compatible chat API, model `openai/gpt-oss-120b` (fallback `llama-3.3-70b-versatile`), reasoning_effort medium, temperature 0.1. Settings in `.env` (gitignored; template `.env.example`): `LLM_PROVIDER=groq|acko`, `GROQ_API_KEY`, `GROQ_MODEL`, `GROQ_BASE_URL`, `COPILOT_MAX_STEPS=12`, `ACKO_LLM_*`. Real env vars win over `.env`. Key never in code
+  - **LLM:** Groq OpenAI-compatible chat API, model `openai/gpt-oss-120b`, reasoning_effort low, max_tokens 1200 (Groq free tier = 8,000 tokens/min; 429s are waited out and shown in the trace), temperature 0.1. Settings in `.env` (gitignored; template `.env.example`): `GROQ_API_KEY`, `GROQ_MODEL`, `GROQ_BASE_URL`, `COPILOT_MAX_STEPS=12` (the unused ACKO gateway settings were removed). Real env vars win over `.env`. Key never in code
   - **Own agent loop** (stdlib urllib, no SDK) in a background thread; retries 429/5xx/tool_use_failed; nudges once if the model stops without a draft, then stops with a visible error
   - **Tools (read-only):** get_claim, get_policy, get_policy_claims, calculate_payout (routes.payout_for), check_rules (R1–R8 trace on the claim as it is now), get_garage, lookup_rule (RULEBOOK of M-1…M-9, PAYOUT, B1, B2-<flag>, R1–R8, B4, S3), get_outbox; plus submit_recommendation (stores a draft only). No tool writes
   - **Draft:** decision APPROVE | REJECT | REQUEST_DOCUMENTS | ESCALATE_SENIOR | NEED_HUMAN_JUDGEMENT, amount (approve only), confidence, summary, reasons [{point, clause, evidence=tool}], risks, open_questions, documents_to_request, customer_message
@@ -188,7 +188,9 @@ Startup: empty DB (fresh clone) → seeded from the data kit only (no synthetic 
   - **API:** `POST /api/agent/review`, `GET /api/agent/runs[?claim_id]`, `GET /api/agent/runs/{id}`, `POST /api/agent/runs/{id}/ask`, `POST /api/agent/runs/{id}/outcome`, `GET /api/agent/config|prompt|rules`
   - **Ops UI:** copilot box at the top of claim detail (live trace with clickable raw results, verdict, clause chips with rule text, server checks, editable draft, follow-up questions), "✨ Copilot log" page (stats, every run, full trace, the prompt & tools)
   - **Verified 12 Dec** with a scripted OpenAI-compatible stand-in (no real Groq call yet): good draft 8/8 checks; bad draft caught (amount, IDV, fake clause, R-code in message); stall → error; provider down → error; draft → outbox + outcome; Python checker 7/7, Demo checker 40/40 (Part 4 = copilot)
-- Screenshots for the README: `docs/screenshots/` (01–16), taken from test servers on a DB copy; copilot shots labelled `scripted-test-model`
+- **Live on Groq (12 Dec, 17:30):** free tier = 8,000 tokens/min for gpt-oss-120b (llama-3.3-70b is 404 on this key). Loop waits out 429s (`_retry_after`, shown as ⏸ "wait" steps), stops cleanly on the daily cap. `submit_recommendation` is refused until get_claim, check_rules, calculate_payout ran (`REQUIRED_TOOLS`); failed guardrails go back to the model once (`retried`). Extra check: no placeholders like "[First Name]" in the message; get_claim carries customer_first_name. Results: CL-0115 approve ₹21,600 8/8; CL-0116 theft → refused once, then ESCALATE_SENIOR, all checks passed; follow-up called get_garage. ~30–60 s per review
+- In-app guide: "How to use the copilot" (`CP_GUIDE` in copilot.js) on the claim page and Copilot log page; README has the same as "How to use the copilot (quick guide)"
+- Screenshots for the README: `docs/screenshots/` (01–16); 01–11 and 16 from test servers on a DB copy, 12–15 (copilot) from the live app with real Groq runs #5 (CL-0115) and #6 (CL-0116)
 
 ## Working rules
 - I never commit/push — user does.

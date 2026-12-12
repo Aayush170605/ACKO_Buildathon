@@ -15,7 +15,7 @@ Safety, by construction:
   tells it to ask instead of guessing.
 
 LLM: any OpenAI-compatible chat-completions API with tool calling. Configured in .env
-(LLM_PROVIDER=groq by default; the ACKO gateway also works). Standard library only.
+(Groq, OpenAI-compatible API). Standard library only.
 """
 import json
 import os
@@ -56,17 +56,10 @@ def _load_env() -> None:
 
 def config() -> dict:
     _load_env()
-    provider = os.environ.get("LLM_PROVIDER", "groq").lower()
-    if provider == "acko":
-        cfg = {"base_url": os.environ.get("ACKO_LLM_BASE_URL", "https://lpu-hack.ackodev.com/openai"),
-               "api_key": os.environ.get("ACKO_LLM_API_KEY", ""),
-               "model": os.environ.get("ACKO_LLM_MODEL", "")}
-    else:
-        provider = "groq"
-        cfg = {"base_url": os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
-               "api_key": os.environ.get("GROQ_API_KEY", ""),
-               "model": os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")}
-    cfg["provider"] = provider
+    cfg = {"provider": "groq",
+           "base_url": os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
+           "api_key": os.environ.get("GROQ_API_KEY", ""),
+           "model": os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")}
     cfg["max_steps"] = int(os.environ.get("COPILOT_MAX_STEPS", "12"))
     return cfg
 
@@ -111,7 +104,7 @@ SYSTEM_PROMPT = """You are ClaimDesk Copilot, a claims reviewer assistant for th
 A human surveyor asked you to review ONE car insurance claim that is in MANUAL_REVIEW or SENIOR_REVIEW. Your job: investigate it with your tools, recommend what the surveyor should do, explain why with clause references, and draft the message to the customer. The surveyor decides — you only recommend.
 
 HOW TO WORK
-1. Call get_claim first. Then get_policy, check_rules (the rules engine, rule by rule) and calculate_payout. Call get_policy_claims when duplicates, zero-dep or claim history matter; get_garage for cashless questions; lookup_rule to quote a clause you are unsure of.
+1. Call get_claim first. Then get_policy, check_rules (the rules engine, rule by rule) and calculate_payout — check_rules and calculate_payout are required before you submit. Call get_policy_claims when duplicates, zero-dep or claim history matter; get_garage for cashless questions; lookup_rule to quote a clause you are unsure of.
 2. Work out WHY the claim is in review (the engine's reason and the rule trace) and what a human must judge. Typical judgement calls:
    - R5 LATE_INTIMATION: is the delay explained in the description? A short, explained delay is usually fine; a long unexplained one is a risk.
    - R5 DUPLICATE_SUSPECTED: compare the other claim on the policy (type, date, parts, status). Same damage twice → likely duplicate; different damage → fine.
@@ -140,6 +133,9 @@ CUSTOMER MESSAGE (draft, the surveyor edits it)
 - No rule codes, flag names or internal jargon. Say what was decided or what is needed, and what happens next.
 - For a rejection: give the reason in plain words and say they can reply to ask for a second review. For documents: list them in plain words.
 - Never promise money before a human approves; write it as the decision the surveyor is confirming.
+- Theft has no garage: never mention a garage or cashless for theft; theft pays IDV − ₹1,000 to the customer after a senior signs off.
+- Confidence "high" only when nothing is left for the human to check. Theft, total loss and high value (R4) always need a senior's sign-off: say so.
+- Never invent timelines, bank transfers or payment methods. Network garage (check_rules / get_garage) → cashless: we pay the garage and the customer pays only the ₹1,000 deductible. Non-network garage → the customer pays the garage and we reimburse the approved amount.
 
 FOLLOW-UP QUESTIONS
 After your recommendation the surveyor may ask follow-ups. Answer briefly (under 120 words) using tools if you need new facts. If the answer changes your recommendation, call submit_recommendation again."""
@@ -163,8 +159,10 @@ def t_get_claim(s, claim_id: str) -> dict:
     est = json.loads(c.estimate_json)
     docs = json.loads(c.documents_json)
     atts = s.execute(select(models.Attachment).where(models.Attachment.claim_id == c.claim_id)).scalars().all()
+    holder = s.get(models.Policy, c.policy_no)
     return {
-        "claim_id": c.claim_id, "policy_no": c.policy_no, "claim_type": c.claim_type,
+        "claim_id": c.claim_id, "policy_no": c.policy_no, "customer_first_name": holder.holder_first_name if holder else None,
+        "claim_type": c.claim_type,
         "incident_date": c.incident_date, "reported_at": c.reported_at,
         "days_from_incident_to_report": rules.days_between(c.incident_date, c.reported_at[:10]),
         "garage_id": c.garage_id, "description_from_customer": c.description,
@@ -307,6 +305,7 @@ def _fn(name, desc, props, required):
 
 CLAIM_ID = {"claim_id": {"type": "string", "description": "Claim id, e.g. CL-0115"}}
 POLICY_NO = {"policy_no": {"type": "string", "description": "Policy number, e.g. MP-1002"}}
+REQUIRED_TOOLS = ["get_claim", "check_rules", "calculate_payout"]
 DECISIONS = ["APPROVE", "REJECT", "REQUEST_DOCUMENTS", "ESCALATE_SENIOR", "NEED_HUMAN_JUDGEMENT"]
 
 TOOLS = [
@@ -410,6 +409,8 @@ def guardrails(s, claim_id: str, rec: dict, tools_called: set[str]) -> list[dict
     msg = rec.get("customer_message") or ""
     leaks = re.findall(r"\b(R[1-8]|M-\d|[A-Z]+_[A-Z_]+)\b", msg)
     add(msg and not leaks, "Customer message is plain words (no rule codes or flag names)", ", ".join(sorted(set(leaks))))
+    holes = re.findall(r"\[[^\]]{1,30}\]|\{[^}]{1,30}\}", msg)
+    add(not holes, "Customer message has no placeholders (real name and facts filled in)", ", ".join(holes))
     return out
 
 
@@ -419,14 +420,23 @@ class LLMError(Exception):
     pass
 
 
-def chat(cfg: dict, messages: list[dict]) -> dict:
+def _retry_after(e: urllib.error.HTTPError, text: str) -> float:
+    """Seconds Groq asks us to wait on a 429 (header, or 'try again in 1.3s' / '1m2.5s' in the body)."""
+    h = e.headers.get("retry-after") if e.headers else None
+    m = re.search(r"try again in (?:(\d+)m)?([\d.]+)s", text)
+    secs = (int(m.group(1) or 0) * 60 + float(m.group(2))) if m else float(h) if h else 3.0
+    return min(max(secs, 1.0) + 0.5, 30.0)
+
+
+def chat(cfg: dict, messages: list[dict], on_wait=None) -> dict:
+    # max_tokens counts against Groq's tokens-per-minute budget even if unused, so keep it modest
     body = {"model": cfg["model"], "messages": messages, "tools": TOOLS, "tool_choice": "auto",
-            "temperature": 0.1, "max_tokens": 2048}
+            "temperature": 0.1, "max_tokens": 1200}
     if cfg["model"].startswith("openai/gpt-oss"):
-        body["reasoning_effort"] = "medium"
-    data = json.dumps(body).encode()
+        body["reasoning_effort"] = "low"
+    data = json.dumps(body, separators=(",", ":")).encode()
     last = ""
-    for attempt in range(3):
+    for attempt in range(8):
         req = urllib.request.Request(cfg["base_url"].rstrip("/") + "/chat/completions", data=data, method="POST",
                                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {cfg['api_key']}",
                                               "User-Agent": "claimdesk-copilot/1.0"})
@@ -438,7 +448,15 @@ def chat(cfg: dict, messages: list[dict]) -> dict:
             if e.code in (401, 403):
                 raise LLMError(f"The LLM provider refused the API key ({e.code}). Check the key in .env.")
             last = f"HTTP {e.code}: {text}"
-            if e.code in (429, 500, 502, 503, 504) or "tool_use_failed" in text:
+            if e.code == 429:  # rate limit (free tier: 8,000 tokens/minute) → wait as told, then retry
+                if "tokens per day" in text or "(TPD)" in text:
+                    raise LLMError("Groq's daily token limit for this key is used up. Try again later or use another key.")
+                wait = _retry_after(e, text)
+                if on_wait:
+                    on_wait(wait)
+                time.sleep(wait)
+                continue
+            if e.code in (500, 502, 503, 504) or "tool_use_failed" in text:
                 time.sleep(1.5 * (attempt + 1))
                 continue
             raise LLMError(last)
@@ -499,10 +517,11 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
         for st in s.execute(select(models.AgentStep).where(models.AgentStep.run_id == run_id, models.AgentStep.kind == "tool")).scalars():
             tools_called.add(st.name)
     nudged = False
+    retried = False
     try:
         for _ in range(cfg["max_steps"]):
             t0 = time.time()
-            resp = chat(cfg, messages)
+            resp = chat(cfg, messages, on_wait=lambda w: _step(run_id, "wait", summary=f"pacing to the API rate limit · resuming in {w:.0f}s"))
             ms = int((time.time() - t0) * 1000)
             msg = (resp.get("choices") or [{}])[0].get("message") or {}
             tokens += (resp.get("usage") or {}).get("total_tokens", 0)
@@ -543,8 +562,24 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
                 if name == "submit_recommendation":
                     if args.get("decision") != "APPROVE":
                         args["amount_inr"] = None  # money only ever appears on an approval draft
+                    missing_tools = [t for t in REQUIRED_TOOLS if t not in tools_called]
+                    if missing_tools:  # investigate first: refuse the draft and say what's missing
+                        result = {"error": f"Not recorded. Call {', '.join(missing_tools)} first, then submit again."}
+                        _step(run_id, "guardrails", "server checks", result=[{"ok": False, "check": "Required investigation done before drafting", "detail": "missing: " + ", ".join(missing_tools)}],
+                              summary=f"draft refused — must call {', '.join(missing_tools)} first")
+                        messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(result)})
+                        continue
                     with Session(engine) as s:
                         checks = guardrails(s, claim_id, args, tools_called)
+                    failed = [x for x in checks if not x["ok"]]
+                    if failed and not retried:  # one chance to fix it, with the server's reasons
+                        retried = True
+                        _step(run_id, "guardrails", "server checks", result=checks,
+                              summary=f"{len(checks) - len(failed)}/{len(checks)} passed — sent back to the copilot to fix: " + "; ".join(x["check"] for x in failed))
+                        messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(
+                            {"recorded": False, "fix_these": [f"{x['check']} ({x['detail']})" for x in failed],
+                             "note": "Fix these and call submit_recommendation again."}, ensure_ascii=False)})
+                        continue
                     _step(run_id, "recommendation", name, args=args,
                           summary=f"{args.get('decision')}" + (f" {rules.inr(args['amount_inr'])}" if args.get("amount_inr") else "") + f" · {args.get('confidence')} confidence")
                     passed = sum(x["ok"] for x in checks)
@@ -571,7 +606,7 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
                 ms = int((time.time() - t0) * 1000)
                 _step(run_id, "tool", name, args=args, result=result, summary=_tool_summary(name, result), ms=ms)
                 _jsonl(run_id, {"kind": "tool", "tool": name, "args": args, "ok": "error" not in result})
-                messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(result, ensure_ascii=False)[:8000]})
+                messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(result, ensure_ascii=False, separators=(",", ":"))[:6000]})
             _save(run_id, messages_json=json.dumps(messages, ensure_ascii=False))
             if submitted:
                 _audit(claim_id, run_id)
@@ -661,7 +696,7 @@ def start_review(body: ReviewBody) -> dict:
     cfg = config()
     if not cfg["api_key"] or not cfg["model"]:
         raise HTTPException(503, f"The copilot isn't set up yet: put your API key in .env "
-                                 f"({'GROQ_API_KEY' if cfg['provider'] == 'groq' else 'ACKO_LLM_API_KEY'}) and restart the backend.")
+                                 f"(GROQ_API_KEY) and restart the backend.")
     with Session(engine) as s:
         c = s.get(models.Claim, body.claim_id.strip().upper())
         if not c:

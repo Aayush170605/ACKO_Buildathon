@@ -32,7 +32,7 @@ npm install
 
 `start.sh` starts all three servers and replaces any old ClaimDesk server still holding those ports. Ctrl+C stops everything. Open **http://localhost:3000** (customer) and **http://localhost:3001** (ops).
 
-**To switch on the copilot (Level 3B):** `cp .env.example .env`, put a Groq key after `GROQ_API_KEY=`, then restart. Everything else works without a key; the copilot box just says it isn't switched on.
+**Copilot (Level 3B):** `cp .env.example .env` and put your Groq key after `GROQ_API_KEY=` before `./start.sh`.
 
 | Also running | URL |
 |---|---|
@@ -52,7 +52,6 @@ node ops-app/server.js          # :3001
 |---|---|---|
 | `GROQ_API_KEY` | (empty) | Copilot LLM key, read from `.env` (gitignored, never in code) |
 | `GROQ_MODEL` | `openai/gpt-oss-120b` | Copilot model ([why](#level-3-option-chosen-3b--claims-reviewer-copilot)) |
-| `LLM_PROVIDER` | `groq` | `acko` uses the hackathon gateway instead (`ACKO_LLM_*` variables) |
 | `COPILOT_MAX_STEPS` | `12` | Most model turns per review |
 | `CLAIMDESK_DB` | `<repo>/claims.db` | Use another SQLite file (testing on a copy) |
 | `CLAIMDESK_SLA_SCHEDULER` | `on` | `off` pauses the hourly SLA job in a demo; on-demand `run-sla` still works |
@@ -107,7 +106,6 @@ Taken from the running apps (desktop 1366px, plus the customer track page at pho
 
 More screens are in [`docs/screenshots/`](docs/screenshots/): the customer home, details step and done screen, the ops home, the priced claim, and the copilot while it works.
 
-> The copilot screenshots were captured with a **scripted test model** standing in for the LLM (it is labelled `scripted-test-model` in the box), so they show the UI, tool calls and guardrails without spending API credits. With `GROQ_API_KEY` set, the same screens show `openai/gpt-oss-120b`'s own investigation.
 
 ---
 
@@ -281,8 +279,32 @@ MP-1001 has zero-dep, so nothing is depreciated: ₹11,000 − ₹1,000 = ₹10,
 
 ### Every other endpoint
 
-| Method & path | What it does |
-|---|---|
+| Method & path | What it does | Request body | Response | Example |
+|---|---|---|---|---|
+| `GET /api/claims?status=&policy_no=&sort=` | Claims list for the queue and Track | — | `{"claims": [{claim_id, status, flags, engine_reason, holder_first_name, make_model, has_quotation, …}]}` | `curl 'localhost:8000/api/claims?status=MANUAL_REVIEW'` |
+| `GET /api/claims/{id}` | One claim with events and attachments | — | claim object + `events[]`, `attachments[]` | `curl localhost:8000/api/claims/CL-0115` |
+| `GET /api/policies?policy_no=&reg_no=` | Customer policy lookup (reg ignores case, spaces, dashes) | — | policy object, or `404` | `curl 'localhost:8000/api/policies?policy_no=MP-1002&reg_no=MH12CD5678'` |
+| `GET /api/policies/{no}` | One policy | — | `{policy_no, holder_first_name, vehicle, idv_inr, start_date, end_date, zero_dep_addon, ncb_percent, …}` | `curl localhost:8000/api/policies/MP-1002` |
+| `GET /api/garages` | Garages with network flag and contacts | — | `{"garages": [{garage_id, name, city, network, area, address, phone, hours}]}` | `curl localhost:8000/api/garages` |
+| `POST /api/payout-preview` | Line-by-line payout with a "why" per line | `{policy_no, claim_type, incident_date, estimate}` | `{lines: [{item, part_type, amount_inr, dep_rate, payable_inr, why}], deductible, gross_inr, payable_inr, idv_inr, capped, zero_dep_applied, why_summary}` | `curl -X POST localhost:8000/api/payout-preview -H 'Content-Type: application/json' -d '{"policy_no":"MP-1002","claim_type":"accident","incident_date":"2026-12-10","estimate":[{"item":"Bumper","part_type":"plastic","amount_inr":8000}]}'` |
+| `POST /api/claims/{id}/documents` | Customer sends missing documents; the engine re-runs once complete | `{"documents": ["PHOTOS"]}` | updated claim | `curl -X POST localhost:8000/api/claims/CL-0112/documents -H 'Content-Type: application/json' -d '{"documents":["PHOTOS"]}'` |
+| `POST /api/claims/{id}/quotation` | Upload the garage's quotation after filing | `{filename, content_type, data_base64, issuer}` | updated claim (`400` for a bad file) | `curl -X POST localhost:8000/api/claims/CL-0114/quotation -H 'Content-Type: application/json' -d "{\"filename\":\"q.pdf\",\"content_type\":\"application/pdf\",\"issuer\":\"OMR Motors\",\"data_base64\":\"$(base64 < q.pdf)\"}"` |
+| `GET /api/attachments/{id}` | The uploaded file, inline | — | file bytes (PDF/PNG/JPEG/WEBP) | `curl -O localhost:8000/api/attachments/1` |
+| `POST /api/claims/{id}/customer-decision` | Customer's answer to the NCB advice | `{"decision": "proceed" \| "withdraw"}` | updated claim (R7/R8 or `WITHDRAWN`) | `curl -X POST localhost:8000/api/claims/CL-0902/customer-decision -H 'Content-Type: application/json' -d '{"decision":"proceed"}'` |
+| `POST /api/claims/{id}/note` | Audit-trail note | `{surveyor, comment, copilot_run_id?}` | updated claim | `curl -X POST localhost:8000/api/claims/CL-0115/note -H 'Content-Type: application/json' -d '{"surveyor":"Aayush","comment":"called the garage"}'` |
+| `GET /api/notifications?claim_id=` | Outbox, newest first | — | `{"notifications": [{template, to_role, message, created_at}]}` | `curl 'localhost:8000/api/notifications?claim_id=CL-0115'` |
+| `GET /api/surveyors` | Who can act (Trisha is view-only) | — | `{"surveyors": [{name, line}]}` | `curl localhost:8000/api/surveyors` |
+| `GET /api/demo-claims` | Sample customers for the dropdowns | — | `{"demo": [{claim_id, policy_no, reg_no, holder_first_name, make_model, label, in_db}]}` | `curl localhost:8000/api/demo-claims` |
+| `GET /api/health` | Status, DB file, row counts | — | `{ok, db_file, policies, claims}` | `curl localhost:8000/api/health` |
+| `GET /api/agent/config` | Copilot model and tools | — | `{configured, model, max_steps, tools[]}` | `curl localhost:8000/api/agent/config` |
+| `GET /api/agent/prompt` | Exact system prompt and tool schemas | — | `{system_prompt, tools[]}` | `curl localhost:8000/api/agent/prompt` |
+| `GET /api/agent/rules` | Rulebook clauses the copilot cites | — | `{"clauses": {"M-6": "…", "R7": "…"}}` | `curl localhost:8000/api/agent/rules` |
+| `GET /api/agent/runs?claim_id=` | Copilot runs, newest first | — | `{"runs": [{id, claim_id, status, recommendation, guardrails, outcome, tool_calls}]}` | `curl 'localhost:8000/api/agent/runs?claim_id=CL-0115'` |
+| `POST /api/agent/runs/{id}/ask` | Follow-up question in the same conversation | `{surveyor, question}` | `202` + run (poll `GET /api/agent/runs/{id}`) | `curl -X POST localhost:8000/api/agent/runs/5/ask -H 'Content-Type: application/json' -d '{"surveyor":"Aayush","question":"Is the garage cashless?"}'` |
+| `POST /api/agent/runs/{id}/outcome` | Surveyor discards a draft (logged) | `{surveyor, outcome: "discarded", note}` | run with `outcome` | `curl -X POST localhost:8000/api/agent/runs/5/outcome -H 'Content-Type: application/json' -d '{"surveyor":"Aayush","outcome":"discarded","note":"photos show older damage"}'` |
+| `GET /database` · `/api/db/*` | Live database viewer (local demo tool) | `{pk, values}` / `{sql}` for writes | table rows / query result | open http://localhost:8000/database |
+
+---|---|
 | `GET /api/claims?status=&policy_no=&sort=` | Claims list (adds `holder_first_name`, `make_model`, `has_quotation`) |
 | `GET /api/claims/{id}` | Claim detail with its events and attachments |
 | `GET /api/policies?policy_no=&reg_no=` · `GET /api/policies/{no}` | Customer policy lookup (registration compared ignoring case, spaces and dashes) · one policy |
@@ -317,29 +339,49 @@ MP-1001 has zero-dep, so nothing is depreciated: ₹11,000 − ₹1,000 = ₹10,
 | **Asks or escalates when it doesn't know** | `NEED_HUMAN_JUDGEMENT` and `ESCALATE_SENIOR` are real options, plus an "open questions" list. The prompt makes it say when it can't see the photos or the quotation file, and forbids amounts that don't come from `calculate_payout`. If the model stops without a draft, it is nudged once, then the run stops with a visible error instead of making something up. |
 
 **What makes it more than a chatbot**
-- **The server checks every draft before a person sees it.** It recomputes the payout and flags a wrong amount, an amount above the IDV, a clause id that isn't in the rulebook, a reason backed by a tool the model never called, a rejection with no policy basis, and rule codes leaking into the customer message. The results show as "🛡 8/8 checks" next to the draft. In testing, a deliberately wrong draft (amount +₹5,000, a made-up clause "Z-99", "R5" in the message) was caught on all four counts.
-- **It works from the real engine.** `check_rules` re-runs R1–R8 on the claim *as it is now* and shows which rule decides. Example (screenshot above): CL-0115 is a seed claim sitting in manual review. `check_rules` shows R5 now decides, because `get_policy_claims` finds CL-0909 on the same policy with an incident one day apart. So the right draft is "compare the two before approving", not "approve".
+- **The server checks every draft before a person sees it.** It recomputes the payout and checks: amount = calculator, amount ≤ IDV, every clause id exists in the rulebook, every reason is backed by a tool the copilot actually called, a rejection has a policy basis, and the customer message has no rule codes or placeholders. The result shows as "🛡 9/9 checks" next to the draft.
+- **It investigates before it drafts.** The server only accepts a draft after `get_claim`, `check_rules` and `calculate_payout` have run. If a check fails, the draft goes back to the copilot with the reasons, so the surveyor sees a corrected draft. `check_rules` re-runs R1–R8 on the claim *as it is now* and shows which rule decides.
 - **Clause references are real.** Every reason cites a clause from the rules document (M-1…M-9, PAYOUT, B1, B2-flag, R1…R8, B4, S3). Hover a clause chip to read its text.
 - **The human stays in charge of the words too.** The draft message is editable, and when applied, that edited text is what goes to the customer's outbox. If the amount in the message doesn't match the approved amount, the form refuses to submit.
-- **Follow-up questions** in the same conversation ("What if the delay is explained?").
+- **Follow-up questions** in the same conversation. The copilot calls tools again when it needs new facts (e.g. `get_garage` for "Is the garage cashless?").
+
+**AI used by the app (declared):** the copilot calls the **Groq API** (`openai/gpt-oss-120b`, OpenAI-compatible) with our own key from `.env`. The rules engine (Level 2) uses no AI at all.
 
 **Design choice: our own loop with Groq tool calling.** The brief allows either the provided model or our own loop. We wrote a small loop (`agent._loop`, standard library only, no SDK) on the OpenAI-compatible chat API, because we needed:
 - every step written to our own log as it happens,
 - server-side checks between "model submits" and "human sees",
-- one switch to move between Groq and the ACKO gateway (`LLM_PROVIDER`).
+- the model and endpoint set in `.env` (`GROQ_MODEL`, `GROQ_BASE_URL`), never in code.
 
-**Model: `openai/gpt-oss-120b` on Groq.** It is the strongest open model on Groq with tool use, it supports a reasoning effort setting (we use `medium`, and its reasoning shows in the trace), and Groq's speed suits a review that needs 5–7 tool calls in a row. Temperature is 0.1 for steady answers. It doesn't do parallel tool calls, which suits us because we run tools one at a time for a readable trace. Fallback: `GROQ_MODEL=llama-3.3-70b-versatile`. The prompt is in `agent.SYSTEM_PROMPT` and is also viewable in the app (Copilot log → "Show the prompt & tools").
+**Model: `openai/gpt-oss-120b` on Groq.** It is the strongest open model on Groq with tool use, it supports a reasoning effort setting (`low` keeps each review fast and token-efficient; its reasoning shows in the trace), and Groq's speed suits a review that needs 5–7 tool calls in a row. Temperature is 0.1 for steady answers. Tools run one at a time, so the trace reads like an investigation. The prompt is in `agent.SYSTEM_PROMPT` and is also viewable in the app (Copilot log → "Show the prompt & tools").
 
 ---
+
+### How to use the copilot (quick guide)
+
+1. **Switch it on:** put your Groq key in `.env` (`GROQ_API_KEY=…`) and run `./start.sh`. The ops app's **✨ Copilot log** page shows the model it is using.
+2. **Pick a car surveyor** on the ops home page: Aayush or Vaibhav. Trisha is view-only and gets a `403`.
+3. **Open a claim in review:** use the queue tab *Manual review* or *Senior review* (e.g. **CL-0115**, or the theft claim **CL-0116**), then press **✨ Review this claim**. To ask something specific, type it first, e.g. "Is this a duplicate of the other claim on this policy?".
+4. **Watch it work:** *What the copilot did* lists every model turn and tool call as it happens. Click a line for the raw result. **⏸** lines show it pacing itself to the API's rate limit.
+5. **Read the draft:** the decision and amount, **why** (each reason cites a rule clause; hover the chip for its text), **For you to check**, and the **🛡 server checks**. Every check is listed with its result.
+6. **Decide yourself:** edit the message to the customer if you like, then press **Use this draft →**. That only fills your decision form (action, amount, comment, message). Check it and press **Confirm**. Or press **Discard** and give a reason. If the amount in the message doesn't match the approved amount, the form won't submit.
+7. **Ask follow-ups** under the draft, e.g. "Is the garage cashless, and what does the customer pay?". The copilot can call tools again to answer.
+8. **Audit:** every run, tool call and outcome (accepted / edited / discarded, and by whom) is on the **✨ Copilot log** page and in the claim's audit trail. The same guide is built into the app (claim page → "How to use the copilot").
+
+**Live results on Groq (`openai/gpt-oss-120b`):**
+
+| Claim | What the copilot did | Draft | Server checks |
+|---|---|---|---|
+| **CL-0115** accident, manual review | `get_claim` → `get_policy` → `check_rules` (R7) → `calculate_payout` → `get_garage` | **Approve ₹21,600**, "settled directly with Baner Auto Works (cashless)" | 9/9 ✓ |
+| **CL-0116** theft, senior review | `get_claim` → `check_rules` (R4) → `calculate_payout` (IDV − ₹1,000 = ₹3,79,000) | **Escalate to senior**: theft needs a senior's sign-off | 7/7 ✓ |
+| Follow-up on CL-0115: "Is the garage cashless?" | `get_garage` | "Cashless network garage; the customer pays only the ₹1,000 deductible" | — |
 
 ## What's done, what isn't
 
 - [x] **Level 1:** customer app (6-step wizard, quotation upload or garage list, upfront documents, payout explainer, track with timeline and "why?" breakdown, NCB choice); ops app (P1–P6 ranked queue with the method on the page, filters, sorting, search, one-screen claim detail, status change + notes, audit trail, mandatory rejection reason, quotation pricing); one shared API + SQLite; data survives restarts; ≤ 3-command run.
 - [x] **Level 2** (`python3 Python_CheckingScript.py http://localhost:8000` → **7/7**): documents, payout with depreciation, zero-dep limit, deductible and IDV cap, all six flags, triage R1–R8 with the NCB advisory, outbox with no automatic rejections, SLA job on a schedule and on demand. Our own `Demo_CheckingScript.py` → **40/40**.
 - [x] **Level 3 (3B):** claims reviewer copilot with read-only tools, a live + stored tool-call log, server-side draft checks, apply / edit / discard by a person, follow-up questions.
-- [ ] **Not done / known limits:**
-  - The copilot has not run against the real Groq model in this repo yet. It was built and verified end to end with a scripted stand-in on the same API format (including bad drafts, a stalling model and an unreachable provider). Add the key and press "Review this claim".
-  - The copilot can't read photos or the quotation image itself, and says so in "For you to check".
+- **Known limits:**
+  - The copilot is text-only: photos and the quotation image are checked by the surveyor (the copilot lists them under "For you to check").
   - No real login: surveyors are picked from a list, and the customer is identified by policy number + registration.
   - Fire documents are our assumption (see the product note).
   - Messages go to an outbox table, not real SMS or email.

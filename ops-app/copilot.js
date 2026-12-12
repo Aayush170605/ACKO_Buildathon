@@ -23,6 +23,15 @@ let cpOpenSteps = new Set();
 let cpTraceOpen = null;  // null = automatic (open while running)
 let copilotDraft = null; // {runId, decision, amount, message} once "Use this draft" was clicked
 let cpSeen = { run: null, seq: 0, rec: false };  // what is already on screen → only new lines animate
+// Short how-to, shown in the claim page (before the first run) and on the Copilot log page
+const CP_GUIDE = `<details class="cp-guide"><summary>How to use the copilot</summary><ol>
+  <li>Pick a car surveyor (Aayush or Vaibhav) on Home. Trisha is view-only and can't run it.</li>
+  <li>Open a claim in <b>manual</b> or <b>senior review</b> (queue tabs) and press <b>✨ Review this claim</b>. You can type your own question first, e.g. “Is this a duplicate?”.</li>
+  <li>Watch <b>What the copilot did</b>: every tool call appears live. Click a line to see the raw data. ⏸ lines are Groq's free-tier rate limit; it waits and carries on (about 30–60 s per review).</li>
+  <li>Read the draft: decision, <b>why</b> (hover a clause chip for the rule text), <b>For you to check</b>, and the 🛡 server checks. A failed check means: don't trust that part.</li>
+  <li>Edit the message to the customer if needed, then <b>Use this draft →</b>. It only fills your decision form. Check the action and amount, and press <b>Confirm</b> yourself. Or press <b>Discard</b>.</li>
+  <li>Ask follow-ups in the box under the draft (“Why not fast-track?”). Every run, and whether you accepted, edited or discarded it, is on the <b>✨ Copilot log</b> page.</li>
+</ol></details>`;
 const cpSig = r => r ? `${r.id}|${r.status}|${(r.steps || []).length}|${r.outcome}` : "";
 
 async function cpLoadMeta() {
@@ -158,8 +167,9 @@ function stepRow(st) {
   else if (st.kind === "guardrails") {
     const fails = (st.result || []).filter(x => !x.ok).length;
     icon = fails ? "⚠️" : "🛡"; title = `<b>Server checked the draft:</b> ${esc(st.summary)}`;
-  } else if (st.kind === "answer") { icon = "💬"; title = `<div class="cp-answer">${esc(st.summary)}</div>`; }
+  } else if (st.kind === "answer") { icon = "💬"; title = `<div class="cp-answer">${esc(st.summary).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")}</div>`; }
   else if (st.kind === "error") { icon = "⛔"; title = `<b>Stopped:</b> ${esc(st.summary)}`; }
+  else if (st.kind === "wait") { icon = "⏸"; title = `<span class="muted">${esc(st.summary)}</span>`; }
   const fresh = st.seq > cpSeen.seq ? "fresh" : "";
   const clickable = body ? `onclick="cpToggleStep(${st.seq})" class="cp-step clickable ${st.kind} ${fresh}"` : `class="cp-step ${st.kind} ${fresh}"`;
   return `<li ${clickable}><span class="cp-ico">${icon}</span><div class="cp-line">${title}${body && open ? body : ""}
@@ -228,7 +238,7 @@ function renderCopilot() {
   if (!run) {
     box.innerHTML = head + (eligible
       ? `<p class="muted">Investigates with read-only tools (claim, policy, claim history, payout calculator, rules R1–R8), recommends a decision with clause references and drafts the customer message.</p>
-         ${canAct() ? startForm : `<p class="lock-note">🔒 ${esc(me)} is view only</p>`}`
+         ${canAct() ? startForm : `<p class="lock-note">🔒 ${esc(me)} is view only</p>`}${CP_GUIDE}`
       : `<p class="muted">The copilot reviews claims in <b>manual</b> or <b>senior review</b>. This one is ${fmt(c.status)}.</p>`);
     return;
   }
@@ -285,6 +295,7 @@ async function loadCopilotLog() {
   const wrap = $("cplog-wrap");
   wrap.innerHTML = `<div class="empty">Loading…</div>`;
   await cpLoadMeta();
+  $("cplog-guide").innerHTML = CP_GUIDE;
   $("cplog-config").innerHTML = cpConfig.configured
     ? `Model <b>${esc(cpConfig.model)}</b> via ${esc(cpConfig.provider)} · up to ${cpConfig.max_steps} steps · tools: ${cpConfig.tools.map(t => `<code>${t}</code>`).join(" ")}`
     : `⚠ Not configured — add <code>GROQ_API_KEY</code> to <code>.env</code> and restart the backend.`;
@@ -326,7 +337,7 @@ async function cpLogToggle(id, force) {
   const run = await api(`/agent/runs/${id}`);
   row.firstElementChild.innerHTML = `<ol class="cp-steps log">${run.steps.map(st => {
     const args = st.kind === "tool" ? `(${Object.values(st.args || {}).map(v => esc(JSON.stringify(v))).join(", ")})` : "";
-    return `<li class="cp-step ${st.kind}"><span class="cp-ico">${st.kind === "tool" ? TOOL_ICON[st.name] || "🔧" : { start: "🙋", llm: "🧠", recommendation: "📝", guardrails: "🛡", answer: "💬", error: "⛔", human: "👤" }[st.kind] || "•"}</span>
+    return `<li class="cp-step ${st.kind}"><span class="cp-ico">${st.kind === "tool" ? TOOL_ICON[st.name] || "🔧" : { start: "🙋", llm: "🧠", recommendation: "📝", guardrails: "🛡", answer: "💬", error: "⛔", human: "👤", wait: "⏸" }[st.kind] || "•"}</span>
       <div class="cp-line"><span class="muted sm">${niceTs(st.at)}</span> ${st.kind === "tool" ? `<code class="tool">${esc(st.name)}${args}</code>` : `<b>${esc(st.kind)}</b>`} ${esc(st.summary)}</div></li>`;
   }).join("")}</ol>
   <button class="btn btn-sm btn-ghost" onclick="show('queue');openDetail('${run.claim_id}')">Open ${run.claim_id}</button>`;
