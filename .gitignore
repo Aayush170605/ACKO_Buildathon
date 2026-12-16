@@ -6,3 +6,9 @@ node_modules/
 .env
 .DS_Store
 logs/
+
+# Local working checklist, never committed
+UPGRADE_CHECKPOINTS.txt
+
+# Personal photo
+ACKO Goodies.JPG
