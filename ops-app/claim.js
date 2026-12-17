@@ -211,13 +211,19 @@ function payoutPart(c) {
 }
 
 // ---------- left: the history, with the messages that went out ----------
+/** Whether the email went out. The worker sends it; the address is a made-up one for the demo. */
+function mailState(m) {
+  return { sent: `emailed to ${m.to_address}`, failed: `not emailed yet, trying again (${plural(m.attempts, "try", "tries")})`,
+    dead: "the email could not be sent", pending: "email waiting to go out" }[m.delivery_status] || "";
+}
 function renderHistory() {
   const c = selected, name = holder(c);
   const done = c.events.map((e, i) => {
     const [who, did, note] = inWords(e, name);
     return { at: e.at, n: i, icon: e.actor.startsWith("ops:") || e.actor === "customer" ? "user" : e.actor === "copilot" ? "copilot" : e.actor === "sla" ? "clock" : "rules", title: `<b>${esc(who)}</b> ${esc(did)}`, note };
   });
-  const sent = c.messages.map((m, i) => ({ at: m.created_at, n: 1000 - i, icon: "message", title: m.to_role === "customer" ? `Message to <b>${esc(name)}</b>` : "Message to the <b>ops lead</b>", note: m.message }));
+  const sent = c.messages.map((m, i) => ({ at: m.created_at, n: 1000 - i, icon: "message",
+    title: (m.to_role === "customer" ? `Message to <b>${esc(name)}</b>` : "Message to the <b>ops lead</b>") + ` <small class="mail">${esc(mailState(m))}</small>`, note: m.message }));
   $("tab-history").innerHTML = `<ol class="history">${[...done, ...sent].sort((a, b) => b.at.localeCompare(a.at) || b.n - a.n).map(x => `<li>
     <span class="tile">${icon(x.icon)}</span><div><p>${x.title}</p>${x.note ? `<p class="said-note">${linkClaims(x.note)}</p>` : ""}<time>${niceTs(x.at)}</time></div></li>`).join("")}</ol>`;
 }
@@ -322,10 +328,14 @@ async function submitStep(ev) {
   $("step-err").textContent = stop || "";
   if (stop) return;
   $("step-btn").disabled = true;
-  const url = `/claims/${encodeURIComponent(c.claim_id)}`;
+  const url = `/claims/${encodeURIComponent(c.claim_id)}`, action = `${doing}:${c.claim_id}`;
+  const body = doing === "note" ? { comment, ...fromDraft }
+    : { status: a.status, comment, ...(a.decision === undefined ? {} : { decision: a.decision }), ...(amount == null ? {} : { approved_amount_inr: amount }), ...fromDraft };
   try {
-    if (doing === "note") await api(`${url}/note`, { comment, ...fromDraft });
-    else await api(`${url}/status`, { status: a.status, comment, ...(a.decision === undefined ? {} : { decision: a.decision }), ...(amount == null ? {} : { approved_amount_inr: amount }), ...fromDraft });
+    // a note is no change to the claim, so it needs no version
+    if (doing === "note") await api(`${url}/note`, body);
+    else await api(`${url}/status`, body, { key: keyFor(action, body), version: c.version });
+    keyDone(action);
     toast(doing === "note" ? "Note saved" : `${c.claim_id}: ${STATUS[a.status].toLowerCase()}`);
     delete typed[c.claim_id];
     doing = "";
@@ -334,7 +344,7 @@ async function submitStep(ev) {
     await reloadClaim();
     if (fromDraft.copilot_run_id) loadCopilot(selected);   // it now says who used the draft
   } catch (e) {
-    if ($("step-err")) { $("step-err").textContent = e.message; $("step-btn").disabled = false; }
+    if ($("step-err")) { showError($("step-err"), e); $("step-btn").disabled = false; }
   }
 }
 
@@ -434,13 +444,15 @@ async function savePrices(ev) {
   if (!estimate.length) return;
   $("price-btn").disabled = true;
   try {
-    const now = await api(`/claims/${encodeURIComponent(c.claim_id)}/estimate`, { estimate, comment: $("price-note").value.trim() });
+    const body = { estimate, comment: $("price-note").value.trim() }, action = `price:${c.claim_id}`;
+    const now = await api(`/claims/${encodeURIComponent(c.claim_id)}/estimate`, body, { key: keyFor(action, body), version: c.version });
+    keyDone(action);
     toast(now.status === c.status ? "Prices saved" : `Prices saved. ${c.claim_id}: ${STATUS[now.status].toLowerCase()}`);
     delete typed[c.claim_id];
     await refresh();
     await reloadClaim();
     location.hash = claimLink(c.claim_id);
   } catch (e) {
-    if ($("price-err")) { $("price-err").textContent = e.message; $("price-btn").disabled = false; }
+    if ($("price-err")) { showError($("price-err"), e); $("price-btn").disabled = false; }
   }
 }

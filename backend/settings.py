@@ -47,6 +47,11 @@ class Settings:
     groq_model: str
     groq_base_url: str
     copilot_max_steps: int
+    poll_interval: float
+    job_visibility_timeout: int
+    smtp_host: str
+    smtp_port: int
+    allow_external_smtp: bool
 
     @property
     def is_dev(self) -> bool:
@@ -85,6 +90,12 @@ def load(env: Mapping[str, str] | None = None, env_file: Path | None = None) -> 
         except ValueError:
             raise SettingsError(f"{name} must be a whole number.") from None
 
+    def decimal(name: str, default: float) -> float:
+        try:
+            return float(get(name, str(default)))
+        except ValueError:
+            raise SettingsError(f"{name} must be a number of seconds.") from None
+
     def switch(name: str, default: str) -> bool:
         return get(name, default).lower() not in ("off", "false", "0", "no")
 
@@ -117,6 +128,11 @@ def load(env: Mapping[str, str] | None = None, env_file: Path | None = None) -> 
         groq_model=get("GROQ_MODEL", "openai/gpt-oss-120b"),
         groq_base_url=get("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
         copilot_max_steps=number("COPILOT_MAX_STEPS", 12),
+        poll_interval=decimal("POLL_INTERVAL", 1.0),
+        job_visibility_timeout=number("JOB_VISIBILITY_TIMEOUT", 600),
+        smtp_host=get("SMTP_HOST", "localhost"),
+        smtp_port=number("SMTP_PORT", 1025),
+        allow_external_smtp=get("ALLOW_EXTERNAL_SMTP", "false").lower() in ("true", "1", "yes", "on"),
     )
 
 

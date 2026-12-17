@@ -1,13 +1,17 @@
 """SLA job (B5): reminders, auto-close and breach alerts. Plain Python, no LLM."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import models
+from . import models, queue
+from .mail import notify
+from .models import engine
+from .worker import SLA_KIND, handles
 
-IST = timedelta(hours=5, minutes=30)
+IST = timezone(timedelta(hours=5, minutes=30))
+SLA_LOCK = 20261212  # any fixed number: the hourly run and POST /api/admin/run-sla take turns
 
 
 def _parse(ts: str) -> datetime:
@@ -24,9 +28,11 @@ def run_sla(session: Session, now: str) -> list[dict]:
     Returns [{"claim_id", "action": "REMINDER_SENT"|"AUTO_CLOSED"|"SLA_BREACH"}]
     Mutations (reminders_sent, last_reminder_at, status) are committed by the caller.
     """
+    session.execute(select(func.pg_advisory_xact_lock(SLA_LOCK)))  # one SLA run at a time, whoever starts it
     now_dt = _parse(now)
     actions: list[dict] = []
-    claims = session.execute(select(models.Claim).order_by(models.Claim.claim_id)).scalars().all()
+    # locked until the commit below, so a surveyor's change and the SLA run take turns on a claim
+    claims = session.execute(select(models.Claim).order_by(models.Claim.claim_id).with_for_update()).scalars().all()
 
     for c in claims:
         since = now_dt - _parse(c.status_updated_at)
@@ -47,14 +53,14 @@ def run_sla(session: Session, now: str) -> list[dict]:
         )
         if c.status in ("MANUAL_REVIEW", "SENIOR_REVIEW") and since > timedelta(hours=48) and not already_alerted:
             actions.append({"claim_id": c.claim_id, "action": "SLA_BREACH"})
-            session.add(
-                models.Notification(
-                    claim_id=c.claim_id,
-                    template="SLA_BREACH",
-                    to_role="ops_lead",
-                    message=f"Claim {c.claim_id} in {c.status} for over 48 hours — review overdue.",
-                    created_at=now,
-                )
+            notify(
+                session,
+                c.claim_id,
+                c.policy_no,
+                "SLA_BREACH",
+                "ops_lead",
+                f"Claim {c.claim_id} in {c.status} for over 48 hours — review overdue.",
+                now,
             )
             session.add(
                 models.ClaimEvent(
@@ -77,14 +83,14 @@ def run_sla(session: Session, now: str) -> list[dict]:
             c.status = "AUTO_CLOSED"
             c.status_updated_at = now
             actions.append({"claim_id": c.claim_id, "action": "AUTO_CLOSED"})
-            session.add(
-                models.Notification(
-                    claim_id=c.claim_id,
-                    template="AUTO_CLOSED",
-                    to_role="customer",
-                    message=f"We didn't receive the documents for claim {c.claim_id}, so it's been closed. You can reply here to reopen it any time.",
-                    created_at=now,
-                )
+            notify(
+                session,
+                c.claim_id,
+                c.policy_no,
+                "AUTO_CLOSED",
+                "customer",
+                f"We didn't receive the documents for claim {c.claim_id}, so it's been closed. You can reply here to reopen it any time.",
+                now,
             )
             session.add(
                 models.ClaimEvent(
@@ -105,14 +111,14 @@ def run_sla(session: Session, now: str) -> list[dict]:
             c.reminders_sent += 1
             c.last_reminder_at = now
             actions.append({"claim_id": c.claim_id, "action": "REMINDER_SENT"})
-            session.add(
-                models.Notification(
-                    claim_id=c.claim_id,
-                    template="REMINDER",
-                    to_role="customer",
-                    message=f"Friendly reminder {c.reminders_sent} of 3: we still need documents for claim {c.claim_id} before we can pay out.",
-                    created_at=now,
-                )
+            notify(
+                session,
+                c.claim_id,
+                c.policy_no,
+                "REMINDER",
+                "customer",
+                f"Friendly reminder {c.reminders_sent} of 3: we still need documents for claim {c.claim_id} before we can pay out.",
+                now,
             )
             session.add(
                 models.ClaimEvent(
@@ -126,3 +132,11 @@ def run_sla(session: Session, now: str) -> list[dict]:
 
     session.commit()
     return actions
+
+
+@handles(SLA_KIND)
+def hourly(job: queue.Claimed) -> None:
+    """The hourly run (D7), with real IST time. Safe to run twice: S1 waits 72 hours between reminders,
+    S2 only closes open claims and S3 alerts once per review period."""
+    with Session(engine) as session:
+        run_sla(session, datetime.now(IST).strftime("%Y-%m-%dT%H:%M:%S"))

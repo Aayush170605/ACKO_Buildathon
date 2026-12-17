@@ -19,7 +19,8 @@ from .settings import SettingsError, settings
 DATA_DIR = Path(__file__).parent / "data"
 # What a reset empties. Everything else stays: the copilot's run log is an audit record, and the logins
 # are not claim data. Named one by one and without CASCADE, so a reset can never reach another table.
-RESET_TABLES = ("attachments", "notifications", "claim_events", "claims", "garages", "policies", "customers")
+# idempotency_keys too: after a reset a saved answer could name a claim that no longer exists
+RESET_TABLES = ("attachments", "notifications", "claim_events", "claims", "garages", "policies", "customers", "idempotency_keys")
 RESET_LOCK_TIMEOUT = "10s"
 SEED_LOCK = 170605  # any fixed number: two processes seeding at the same time wait for each other
 
@@ -179,6 +180,8 @@ def reset() -> None:
         # a reset needs the tables to itself. Give up after a while instead of holding up everyone else
         session.execute(text(f"SET LOCAL lock_timeout = '{RESET_LOCK_TIMEOUT}'"))
         session.execute(text(f"TRUNCATE {', '.join(RESET_TABLES)} RESTART IDENTITY"))
+        # message ids start at 1 again, so an old "outbox:1" job would swallow the new message 1 (W13)
+        session.execute(text("DELETE FROM jobs WHERE kind = 'outbox_dispatch'"))
         seed(session)
 
 

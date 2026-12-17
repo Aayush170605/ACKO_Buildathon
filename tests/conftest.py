@@ -32,7 +32,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
-from backend import agent, auth, models, seed  # noqa: E402
+from backend import auth, models, seed  # noqa: E402
 from backend.main import app  # noqa: E402
 
 PASSWORD = "test-password"
@@ -78,7 +78,7 @@ def fresh_data(client: TestClient) -> None:
     """Every test starts from the 13 claims of the data kit, no copilot runs, and only the seeded logins, all active."""
     seed.reset()
     with Session(models.engine) as s, s.begin():
-        s.execute(text("TRUNCATE agent_runs, agent_steps, user_events RESTART IDENTITY"))
+        s.execute(text("TRUNCATE agent_runs, agent_steps, user_events, jobs, workers, idempotency_keys RESTART IDENTITY"))
         s.execute(text("DELETE FROM users WHERE NOT (username = ANY(:keep))"), {"keep": [u[0] for u in seed.STAFF]})
         seed.seed_users(s)  # back if a test removed one
         for username, _, role in seed.STAFF:  # and their own password, in case a test changed it
@@ -86,7 +86,6 @@ def fresh_data(client: TestClient) -> None:
                 text("UPDATE users SET is_active = true, role = :r, password_hash = :h WHERE username = :u"),
                 {"r": role, "u": username, "h": SEED_HASH},
             )
-    agent._running.clear()
 
 
 def customer_token(policy_no: str) -> str:

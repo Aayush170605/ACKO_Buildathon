@@ -3,9 +3,27 @@ change a model here, then add a migration (alembic revision --autogenerate) and 
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, MetaData, Sequence, String, Text, create_engine, func, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    MetaData,
+    PrimaryKeyConstraint,
+    Sequence,
+    String,
+    Text,
+    create_engine,
+    event,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
 from .settings import settings
 
@@ -95,8 +113,28 @@ class Claim(Base):
     flags_json: Mapped[list] = mapped_column(JSONB, default=list, server_default=EMPTY_LIST)
     engine_reason: Mapped[str] = mapped_column(Text, default="", server_default="")  # e.g. "R7: ..."
     created_at: Mapped[str] = mapped_column(String)
+    # Goes up by one with every change to this row (status, estimate, documents, SLA ...), never for a note.
+    # A change sent with an older number gets 409 instead of overwriting what someone else just did.
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 
     events: Mapped[list["ClaimEvent"]] = relationship(back_populates="claim", cascade="all, delete-orphan", order_by="ClaimEvent.id")
+
+
+@event.listens_for(Session, "before_flush")
+def _raise_claim_versions(session: Session, flush_context: object, instances: object) -> None:
+    """Every change to a claim row raises its version, once per transaction however many flushes it takes.
+    New events, notes and copilot drafts are other rows, so they leave it alone."""
+    raised = session.info.setdefault("claims_raised", set())
+    for obj in session.dirty:
+        if isinstance(obj, Claim) and obj.claim_id not in raised and session.is_modified(obj, include_collections=False):
+            obj.version = (obj.version or 1) + 1
+            raised.add(obj.claim_id)
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _forget_raised_versions(session: Session, transaction: object) -> None:
+    if getattr(transaction, "parent", None) is None:
+        session.info.pop("claims_raised", None)
 
 
 class ClaimEvent(Base):
@@ -125,6 +163,12 @@ class Notification(Base):
     to_role: Mapped[str] = mapped_column(String)  # customer|ops_lead
     message: Mapped[str] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(String)
+    # Email delivery, done by the worker (job outbox_dispatch). Only to made-up @example.test addresses.
+    to_address: Mapped[str | None] = mapped_column(String, nullable=True)
+    delivery_status: Mapped[str] = mapped_column(String, default="pending", server_default="pending")  # pending|sent|failed|dead
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Attachment(Base):
@@ -165,6 +209,10 @@ class AgentRun(Base):
     outcome_by: Mapped[str | None] = mapped_column(String, nullable=True)
     outcome_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    job_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # the queue job working on it; no foreign key (W14)
+
+    # one review at a time per claim, kept by the database, not by a read before a write
+    __table_args__ = (Index("uq_agent_runs_one_running", "claim_id", unique=True, postgresql_where=text("status = 'running'")),)
 
 
 class AgentStep(Base):
@@ -209,3 +257,59 @@ class UserEvent(Base):
     action: Mapped[str] = mapped_column(String)  # ADDED | ROLE | PASSWORD | OFF | ON | REMOVED
     username: Mapped[str] = mapped_column(String)
     note: Mapped[str] = mapped_column(Text, default="", server_default="")  # in words: "added meera (Meera) as car surveyor"
+
+
+JOB_STATES = ("queued", "running", "succeeded", "failed", "dead")
+
+
+class Job(Base):
+    """Work for the worker (backend/queue.py): a copilot review, an email, the hourly SLA run.
+    A job is written in the same transaction as the change that needs it, so it exists exactly when
+    that change does. No foreign keys, so a data reset never touches it by accident."""
+
+    __tablename__ = "jobs"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String)
+    payload: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=EMPTY_OBJECT)
+    status: Mapped[str] = mapped_column(String, default="queued", server_default="queued")
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    max_attempts: Mapped[int] = mapped_column(Integer, default=5, server_default="5")
+    run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    locked_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dedupe_key: Mapped[str | None] = mapped_column(String, unique=True, nullable=True)  # a second job with the same key is dropped
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(f"status IN {JOB_STATES}", name="status"),
+        Index("ix_jobs_status_run_at", "status", "run_at"),
+    )
+
+
+class Worker(Base):
+    """The workers that are running, so the ops app can say when none is. Each one refreshes seen_at."""
+
+    __tablename__ = "workers"
+    worker_id: Mapped[str] = mapped_column(String, primary_key=True)  # host-pid
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class IdempotencyKey(Base):
+    """The answer to a change sent with an Idempotency-Key header, so the same request sent again
+    (a double click, a retry after a lost answer) gets the same answer instead of doing it twice.
+    Saved in the same transaction as the change. Kept for 24 hours."""
+
+    __tablename__ = "idempotency_keys"
+    key: Mapped[str] = mapped_column(String)
+    subject: Mapped[str] = mapped_column(String)  # who sent it: a username or a customer id
+    method: Mapped[str] = mapped_column(String)
+    path: Mapped[str] = mapped_column(String)
+    request_hash: Mapped[str] = mapped_column(String)  # sha256 of the body as canonical JSON
+    status_code: Mapped[int] = mapped_column(Integer)
+    response_body: Mapped[dict | list] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+    __table_args__ = (PrimaryKeyConstraint("key", "subject", name="pk_idempotency_keys"),)

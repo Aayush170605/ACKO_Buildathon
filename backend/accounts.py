@@ -9,8 +9,9 @@ next MP- number (MP-1013 follows the data kit's MP-1012).
 
 import re
 from datetime import date, timedelta
+from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -18,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from . import models, rules, seed, users
 from .auth import CUSTOMER, TOKEN_MINUTES, Customer, DevOnly, Public, hasher, make_token, norm_reg
+from .idempotency import Idempotency
 from .models import engine
 from .routes import now_ist, policy_to_dict
 from .settings import settings
@@ -229,13 +231,18 @@ def my_policies(user: Customer) -> dict:
 
 
 @router.post("/my/policies")
-def add_my_policy(body: NewCar, user: Customer) -> dict:
+def add_my_policy(body: NewCar, user: Customer, request: Request) -> Any:
     """Add Vehicle Insurance: another car on the same account."""
+    idem = Idempotency(request, user, body)
     with Session(engine) as s, s.begin():
+        if seen := idem.replay(s):
+            return seen
         c = s.get_one(models.Customer, user.customer_id)
         p = add_policy(s, c, check_car(s, body, c.customer_id))
         s.flush()
-        return policy_to_dict(p)
+        answer = policy_to_dict(p)
+        idem.remember(s, answer)
+        return answer
 
 
 @router.get("/demo-customers", dependencies=[DevOnly, Public])

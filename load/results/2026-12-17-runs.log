@@ -1,0 +1,22 @@
+ClaimDesk load runs, 2026-12-17 19:04 IST
+machine: Apple M2, 8 cores, 16 GB; Docker: 8 CPUs, 8319705088 bytes
+stack: web (nginx) -> api (gunicorn, WEB_CONCURRENCY=2) -> postgres 16; workers: 3 running; hourly SLA run: off
+k6 2.4.0 in Docker on the Compose network, BASE=http://web:3001
+run 1: reset 200
+claims before: 13
+
+requests 11175 (41.1/s)  failed 0.00%  p50 5.5 ms  p95 14.6 ms  p99 44.0 ms
+k6 exit code: 0
+claims after: 1115; email jobs not finished 10 s later: 0
+run 2: reset 200
+claims before: 13
+
+requests 11211 (41.4/s)  failed 0.00%  p50 6.0 ms  p95 15.5 ms  p99 31.5 ms
+k6 exit code: 0
+claims after: 1155; email jobs not finished 10 s later: 0
+run 3: reset 200
+claims before: 13
+
+requests 11164 (41.3/s)  failed 0.00%  p50 6.1 ms  p95 15.8 ms  p99 40.3 ms
+k6 exit code: 0
+claims after: 1134; email jobs not finished 10 s later: 0

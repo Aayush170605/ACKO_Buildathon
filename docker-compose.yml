@@ -2,17 +2,19 @@
 name: claimdesk
 
 x-api: &api
-  image: claimdesk-api
+  image: ${API_IMAGE:-claimdesk-api}
   build:
     context: .
     dockerfile: backend/Dockerfile
   env_file: .env
 
 x-database: &database
-  # inside Docker the database has its own name and port; the rest comes from .env
+  # inside Docker the database and the mail server have their own names and ports; the rest comes from .env
   POSTGRES_HOST: postgres
   POSTGRES_PORT: 5432
   DATABASE_URL: ""
+  SMTP_HOST: mailpit
+  SMTP_PORT: 1025
 
 services:
   postgres:
@@ -46,21 +48,54 @@ services:
     <<: *api
     environment:
       <<: *database
-      CLAIMDESK_SLA_SCHEDULER: "off"
-    ports: ["127.0.0.1:8000:8000"]
+      # 2 API processes: background work is on the worker now. A value in the shell wins (load tests)
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
     volumes: ["logs:/app/logs"]
     depends_on:
       migrate: { condition: service_completed_successfully }
     restart: unless-stopped
 
+  # Runs the jobs: copilot reviews, emails, the hourly SLA run. Several are fine:
+  #   docker compose up -d --scale worker=3
+  worker:
+    <<: *api
+    environment:
+      <<: *database
+      # the hourly SLA run (D7). CLAIMDESK_SLA_SCHEDULER=off in the shell or .env keeps the data still
+      CLAIMDESK_SLA_SCHEDULER: ${CLAIMDESK_SLA_SCHEDULER:-on}
+      # how long a job may go without a heartbeat before another worker takes it over
+      JOB_VISIBILITY_TIMEOUT: ${JOB_VISIBILITY_TIMEOUT:-600}
+    command: ["python", "-m", "backend.worker"]
+    volumes: ["logs:/app/logs"]
+    healthcheck:
+      # alive = it wrote to the workers table in the last minute
+      test: ["CMD", "python", "-m", "backend.worker", "--health"]
+      interval: 15s
+      timeout: 10s
+      start_period: 20s
+    # a copilot review can take minutes; give the current job time to finish (Docker's default is 10 s)
+    stop_grace_period: 5m
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  # Catches every email the worker sends. Read them at http://127.0.0.1:8025. Nothing leaves this machine.
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+    restart: unless-stopped
+
   web:
-    image: claimdesk-web
+    image: ${WEB_IMAGE:-claimdesk-web}
     build:
       context: .
       dockerfile: docker/web/Dockerfile
     ports:
-      - "${WEB_BIND:-127.0.0.1}:3000:3000"
-      - "${WEB_BIND:-127.0.0.1}:3001:3001"
+      - "${WEB_BIND:-127.0.0.1}:${CUSTOMER_PORT:-3000}:3000"
+      - "${WEB_BIND:-127.0.0.1}:${OPS_PORT:-3001}:3001"
     depends_on:
       api: { condition: service_healthy }
     restart: unless-stopped
@@ -79,7 +114,7 @@ services:
       CLAIMDESK_SLA_SCHEDULER: "off"
       GROQ_API_KEY: ""
     command: ["sh", "-c", "alembic upgrade head && python -m backend.seed && exec gunicorn backend.main:app -k uvicorn_worker.UvicornWorker -b 0.0.0.0:8000 --no-control-socket"]
-    ports: ["127.0.0.1:8011:8000"]
+    ports: ["127.0.0.1:${PRACTICE_PORT:-8011}:8000"]
     depends_on:
       postgres: { condition: service_healthy }
 

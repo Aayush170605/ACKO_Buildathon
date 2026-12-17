@@ -61,6 +61,7 @@ def test_posting_the_same_id_again_replaces_the_claim(api):
     before = api.ops_lead.get("/api/claims/X-1").json()
     api.ops_lead.post("/api/claims", first)
     after = api.ops_lead.get("/api/claims/X-1").json()
+    assert after.pop("version") == before.pop("version") + 1  # it goes on counting, so an open page sees the change (CP-19)
     assert after == before
     assert templates(api, "X-1") == ["APPROVED", "ACK"]
 
@@ -430,3 +431,13 @@ def test_foreign_keys_are_enforced(session):
                 "VALUES ('Z', 'nobody', 'glass', '', '', '', 'NEW', '', '')"
             )
         )
+
+
+def test_the_list_can_come_one_page_at_a_time(api):
+    whole = api.viewer.get("/api/claims?sort=claim_id").json()
+    assert "total" not in whole  # without paging the answer is as before
+    page = api.viewer.get("/api/claims?sort=claim_id&limit=5&offset=5").json()
+    assert page["total"] == len(whole["claims"]) and [c["claim_id"] for c in page["claims"]] == [c["claim_id"] for c in whole["claims"][5:10]]
+    assert api.viewer.get("/api/claims?limit=0").status_code == 422 and api.viewer.get("/api/claims?offset=-1").status_code == 422
+    mine = api.customer("MP-1004").get("/api/claims?limit=1").json()
+    assert mine["total"] == 2 and len(mine["claims"]) == 1  # a customer's pages hold only their own claims

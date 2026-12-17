@@ -89,11 +89,13 @@ function endOf(iso) {
   return isoDay(end);
 }
 
-/** fetch JSON from the backend; throws an Error with a human message on failure */
-async function api(path, body) {
+/** fetch JSON from the backend; throws an Error with a human message on failure.
+    key: an Idempotency-Key (keyFor), so sending the same thing again files it once. */
+async function api(path, body, key) {
   const headers = {}, sentToken = token;
   if (sentToken) headers.Authorization = `Bearer ${sentToken}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (key) headers["Idempotency-Key"] = key;
   let r;
   try {
     r = await fetch(API + path, body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) });
@@ -453,7 +455,8 @@ $("ac-form").addEventListener("submit", async e => {
   const btn = $("ac-go");
   btn.disabled = true; btn.textContent = "Adding…";
   try {
-    const p = await api("/my/policies", car);
+    const p = await api("/my/policies", car, keyFor("add-car", car));
+    keyDone("add-car");
     justAdded = p.policy_no;
     carsNote = `Your ${p.vehicle.make_model} is added as policy ${p.policy_no}.`;
     location.hash = "cars";
@@ -913,7 +916,8 @@ async function submitClaim() {
     body.quotation = { filename: F.quote.name, content_type: F.quote.type, data_base64: F.quote.dataUrl, issuer: g.name };
   btn.disabled = true; btn.textContent = "Sending…";
   try {
-    const c = await api("/claims", body);
+    const c = await api("/claims", body, keyFor("file", body));   // a second press, or a retry, files it once
+    keyDone("file");
     renderDone(c, g);
     sent = c.claim_id;
     location.replace(stepUrl("done"));

@@ -133,6 +133,7 @@ dl.facts { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 24px; }
 .history .tile { width: 36px; height: 36px; border-radius: 50%; font-size: 15px; }
 .history div { padding-top: 5px; }
 .said-note { margin-top: 4px; color: var(--muted); max-width: 68ch; }
+.history small.mail { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
 .history time { display: block; margin-top: 2px; color: var(--muted); font-size: .875rem; }
 
 /* pricing */

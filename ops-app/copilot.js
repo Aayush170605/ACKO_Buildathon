@@ -35,6 +35,13 @@ const cpOpen = new Set(); // what is unfolded, so the live list doesn't close it
 const agentName = r => (r.status === "running" ? "Reading" : r.status === "error" ? "Stopped" : r.recommendation ? (DECISIONS[r.recommendation.decision] || NO_DECISION).label : "No suggestion");
 const amountText = rec => (rec.amount_inr != null ? `, ${inr(rec.amount_inr)}` : "");
 const isRunning = () => cpRun && cpRun.status === "running";
+/** What a running review waits for. The worker does the work; without one it would wait forever. */
+function waitingFor(run) {
+  const w = run.worker || {};
+  if (w.online === false) return "Waiting: no worker is running, so nobody picks this up. Start one with: docker compose up -d worker";
+  if (w.job === "queued") return "Waiting for its turn: one review at a time.";
+  return "Working on it…";
+}
 /** A finished draft that nobody used or dropped yet. */
 const draftWaiting = () => !!(cpRun && cpRun.recommendation && !cpRun.outcome && !isRunning() && selected && REVIEW.includes(selected.status));
 
@@ -95,7 +102,9 @@ async function startReview(ev) {
   const button = ev.target.querySelector("button");
   button.disabled = true;
   try {
-    cpRun = await api("/agent/review", { claim_id: selected.claim_id, instruction: $("cp-ask").value.trim() });
+    const body = { claim_id: selected.claim_id, instruction: $("cp-ask").value.trim() }, action = `review:${selected.claim_id}`;
+    cpRun = await api("/agent/review", body, { key: keyFor(action, body) });
+    keyDone(action);
     cpOpen.clear();
     dropDraft();
     renderCopilot();
@@ -188,6 +197,7 @@ function stepRow(s) {
     raw = s.result && s.result.reasoning;
     quiet = true;
   } else if (s.kind === "wait") { [name, iconName, quiet] = ["Waited for Groq's speed limit", "pause", true]; }
+  else if (s.kind === "restart") { [name, iconName, quiet] = [s.summary, "pause", true]; }
   else if (s.kind === "start") { [name, iconName] = [s.summary, "user"]; }
   else if (s.kind === "human") { [name, iconName] = [s.summary.startsWith(s.name) ? s.summary : `${s.name}: ${s.summary}`, "user"]; }
   else if (s.kind === "recommendation") { [name, iconName] = ["Handed in its draft", "edit"]; raw = JSON.stringify(s.args, null, 2); }
@@ -262,7 +272,7 @@ function renderCopilot() {
     ${run.recommendation && !running && canAct() ? `<form class="cp-form" onsubmit="askCopilot(event)"><label for="cp-more">Ask the copilot something about this claim</label>
       <div><input id="cp-more" maxlength="400" placeholder="For example: why not fast track?" value="${esc(question)}"><button class="btn quiet">Ask</button></div></form>` : ""}
     <details class="trace" data-seq="trace" ${first || run.status === "error" || cpOpen.has("trace") ? "open" : ""}><summary>What it did, step by step${icon("down")}</summary>
-      <ol class="did">${steps.map(stepRow).join("")}${running ? `<li class="busy"><div>${icon("think")}<span>Working on it…</span></div></li>` : ""}</ol></details>
+      <ol class="did">${steps.map(stepRow).join("")}${running ? `<li class="busy"><div>${icon("think")}<span>${esc(waitingFor(run))}</span></div></li>` : ""}</ol></details>
     ${mayStart ? `<details class="trace" data-seq="again" ${cpOpen.has("again") || run.status === "error" ? "open" : ""}><summary>Let it read the claim again${icon("down")}</summary>${form("Review again")}</details>` : ""}
     <p class="muted small">Asked by ${esc(run.surveyor)}, ${niceTs(run.started_at)}. Run ${run.id}, ${esc(run.model)}.</p>`;
   rememberOpen(box);

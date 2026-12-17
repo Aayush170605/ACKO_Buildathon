@@ -7,6 +7,25 @@ const inr = n => (n == null ? "–" : "₹" + Math.round(n).toLocaleString("en-I
 const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 const andList = a => (a.length < 2 ? a.join("") : `${a.slice(0, -1).join(", ")} and ${a[a.length - 1]}`);
 
+// ---------- repeat-safe changes (Idempotency-Key) ----------
+// One key per action. Sending the very same action again (a retry after a lost answer, a second click)
+// reuses its key, so the server does it once. Changed details make a new key: it's a new request.
+/** A random id. crypto.randomUUID needs https or localhost; a page opened by its address on the Wi-Fi has neither. */
+function newKey() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map(x => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+const actionKeys = {};
+function keyFor(action, body) {
+  const text = JSON.stringify(body), was = actionKeys[action];
+  if (was && was.text === text) return was.key;
+  return (actionKeys[action] = { text, key: newKey() }).key;
+}
+function keyDone(action) { delete actionKeys[action]; }
+
 // ---------- dates: "18 Nov 2026" and "16 Dec, 23:08" ----------
 const niceDate = iso => new Date(iso.slice(0, 10) + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 function niceTs(ts) {

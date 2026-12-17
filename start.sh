@@ -14,6 +14,11 @@ fi
 while IFS= read -r line; do
   grep -q "^${line%%=*}=" .env || { echo "$line" >> .env; echo "Added ${line%%=*} to .env"; }
 done < <(grep -E '^[A-Z_]+=' .env.example)
+# 1 was the only safe value while copilot reviews ran inside the API (until 17 Dec). The worker does them now.
+if grep -q '^WEB_CONCURRENCY=1$' .env; then
+  sed -i.bak 's/^WEB_CONCURRENCY=1$/WEB_CONCURRENCY=2/' .env && rm .env.bak
+  echo "WEB_CONCURRENCY is now 2: the copilot runs on the worker"
+fi
 if grep -q '^JWT_SECRET=$' .env; then
   secret=$(openssl rand -hex 32)
   sed -i.bak "s/^JWT_SECRET=$/JWT_SECRET=$secret/" .env && rm .env.bak
@@ -38,8 +43,10 @@ echo
 echo "  Customer app   http://localhost:3000"
 echo "  Ops app        http://localhost:3001"
 echo "  Live database  http://localhost:8000/database"
+echo "  Emails         http://localhost:8025   (Mailpit: every message the worker sends)"
 echo "  API docs       http://localhost:8000/docs"
 echo
 echo "  Staff logins: aayush (ops lead, admin), aarushi (surveyor), avinash (view only). The password is SEED_USER_PASSWORD in .env."
 echo "  Stop:  docker compose down        (your claims are kept)"
-echo "  Logs:  docker compose logs -f api"
+echo "  Logs:  docker compose logs -f api worker"
+echo "  More workers:  docker compose up -d --scale worker=3"

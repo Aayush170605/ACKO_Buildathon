@@ -4,10 +4,7 @@ With Docker: ./start.sh. Without: alembic upgrade head, python -m backend.seed, 
 uvicorn backend.main:app --port 8000
 """
 
-import asyncio
-import contextlib
 import logging
-from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -27,7 +24,7 @@ from .auth import OpsLead, Public
 from .auth import router as auth_router
 from .db_admin import router as db_router
 from .models import engine
-from .routes import IsoTimestamp, now_ist
+from .routes import IsoTimestamp, VersionConflict, now_ist
 from .routes import router as api_router
 from .settings import ROOT, settings
 from .sla import run_sla
@@ -36,28 +33,9 @@ log = logging.getLogger("claimdesk")
 settings.check_api()  # refuse to start without a login secret, or with login switched off outside dev and test
 
 
-async def _hourly_sla() -> None:
-    while True:
-        await asyncio.sleep(3600)
-        try:
-            with Session(engine) as session:
-                run_sla(session, now_ist())
-        except Exception:
-            log.exception("The hourly SLA run failed; trying again in an hour")
-
-
-@contextlib.asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Run the SLA job every hour with real IST time (B5: runs on a schedule).
-    CLAIMDESK_SLA_SCHEDULER=off keeps the data still (demos, Docker); POST /api/admin/run-sla always works.
-    The tables and the first data are not created here: the migrations and `python -m backend.seed` do that."""
-    task = asyncio.create_task(_hourly_sla()) if settings.sla_scheduler else None
-    yield
-    if task:
-        task.cancel()
-
-
-app = FastAPI(title="ClaimDesk API", lifespan=lifespan)
+# The tables and the first data are not made here: the migrations and `python -m backend.seed` do that.
+# Background work (copilot reviews, emails, the hourly SLA run) is done by the worker: python -m backend.worker
+app = FastAPI(title="ClaimDesk API")
 app.add_middleware(
     CORSMiddleware,
     # both apps, whether opened as localhost or 127.0.0.1 (they normally go through their own /api proxy)
@@ -86,10 +64,30 @@ if settings.is_dev:  # nginx and the two server.js files have their own copy. Th
     app.mount("/shared", Shared(directory=ROOT / "shared"), name="shared")
 
 
+@app.exception_handler(VersionConflict)
+def claim_changed(request: Request, exc: VersionConflict) -> JSONResponse:
+    """CP-19: someone else changed the claim since this page loaded it. Nothing was saved."""
+    return JSONResponse(
+        {
+            "error": "version_conflict",
+            "current_version": exc.current,
+            "detail": "This claim changed while you were looking at it. Reload to see the latest.",
+        },
+        status_code=409,
+    )
+
+
 @app.exception_handler(DataError)
 def value_not_storable(request: Request, exc: DataError) -> JSONResponse:
     """A value PostgreSQL can't store, e.g. an amount above 2,147,483,647 or a NUL character."""
     return JSONResponse({"detail": "One of the values can't be stored. Check the numbers and the text."}, status_code=400)
+
+
+@app.exception_handler(OperationalError)
+def database_away(request: Request, exc: OperationalError) -> JSONResponse:
+    """The database is stopped or restarting. Nothing was saved; the pool reconnects by itself once it is back."""
+    log.warning("database not answering on %s %s: %s", request.method, request.url.path, type(exc.orig).__name__)
+    return JSONResponse({"detail": "The database is not answering. Try again in a moment."}, status_code=503, headers={"Retry-After": "5"})
 
 
 # ---------- health ----------

@@ -6,9 +6,9 @@ import json
 import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
@@ -16,6 +16,8 @@ from sqlalchemy.orm import Session
 
 from . import models, rules, seed
 from .auth import AnyUser, Customer, Filer, Principal, Staff, Surveyor, acting_name
+from .idempotency import Idempotency
+from .mail import notify
 from .models import engine
 
 router = APIRouter(prefix="/api")
@@ -99,6 +101,36 @@ def load_claim(s: Session, claim_id: str, user: Principal) -> models.Claim:
     return c
 
 
+class VersionConflict(Exception):
+    """The claim changed since the caller loaded it. main.py turns this into a 409 the apps understand."""
+
+    def __init__(self, current: int):
+        self.current = current
+
+
+def expected_version(request: Request) -> int | None:
+    """If-Match: 3, "3" or W/"3". None when the caller didn't send one (then the change goes through as before)."""
+    raw = (request.headers.get("If-Match") or "").strip()
+    if not raw:
+        return None
+    raw = raw.removeprefix("W/").strip('"').strip()
+    if not raw.isdigit():
+        raise HTTPException(400, "If-Match must be the claim's version number, for example 3.")
+    return int(raw)
+
+
+def lock_claim(s: Session, claim_id: str, user: Principal, request: Request) -> models.Claim:
+    """The claim, locked until this transaction ends, so two changes take turns instead of overwriting each
+    other. With If-Match, a claim that changed since the caller looked at it is refused."""
+    c = s.get(models.Claim, claim_id, with_for_update=True)
+    if not c or (user.is_customer and c.policy_no not in user.policies):
+        raise HTTPException(404, "claim not found")
+    wanted = expected_version(request)
+    if wanted is not None and wanted != c.version:
+        raise VersionConflict(c.version)
+    return c
+
+
 def check_policy(user: Principal, policy_no: str) -> None:
     """A customer may only use their own policies. Someone else's answers like one that doesn't exist."""
     if user.is_customer and policy_no.strip().upper() not in user.policies:
@@ -161,6 +193,7 @@ def claim_to_dict(c: models.Claim, with_events: bool = False) -> dict:
         "approved_amount_inr": c.approved_amount_inr,
         "flags": c.flags_json,
         "engine_reason": c.engine_reason,
+        "version": c.version,
     }
     if with_events:
         d["events"] = [event_to_dict(e) for e in c.events]
@@ -224,26 +257,27 @@ def list_claims(
     status: str | None = None,
     policy_no: str | None = None,
     sort: str = "reported_at",
+    limit: Annotated[int | None, Query(ge=1, le=1000)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> dict:
+    """Every claim the caller may see, newest first by `sort`. limit and offset give one page (CP-21);
+    without them the answer is the whole list, as before."""
     if sort not in SORT_COLUMNS:
         raise HTTPException(400, f"sort must be one of: {', '.join(SORT_COLUMNS)}")
     if user.is_customer and policy_no:  # only their own cars, whatever the query asks for
         check_policy(user, policy_no)
     with db() as s:
-        q = select(models.Claim).order_by(models.Claim.claim_id)
+        column = getattr(models.Claim, sort)
+        # newest first, claims without a value last, equal values in claim order (as the old in-memory sort did)
+        q = select(models.Claim).order_by(column.desc().nulls_last(), models.Claim.claim_id)
         if user.is_customer:
             q = q.where(models.Claim.policy_no.in_(user.policies))
         if status:
             q = q.where(models.Claim.status == status)
         if policy_no:
             q = q.where(models.Claim.policy_no == policy_no.strip().upper())
-        claims = list(s.execute(q).scalars())
-
-        def sort_key(c: models.Claim) -> tuple:
-            value = getattr(c, sort)
-            return (value is not None, value if value is not None else 0)  # claims without a value go last
-
-        claims.sort(key=sort_key, reverse=True)
+        total = s.scalar(select(func.count()).select_from(q.order_by(None).subquery())) if limit or offset else None
+        claims = list(s.execute(q.offset(offset).limit(limit)).scalars())
         # add who/what car to each row so the ops queue can show and search it
         pols = {p.policy_no: p for p in s.execute(select(models.Policy)).scalars()}
         with_quote = set(s.execute(select(models.Attachment.claim_id)).scalars())
@@ -260,7 +294,7 @@ def list_claims(
             if p and not user.is_customer:  # ₹0 would tell a customer that a rejection is being considered
                 d["payout_inr"] = payout_now(s, p, c, approved[c.policy_no])
             out.append(present(d, user))
-        return {"claims": out}
+        return {"claims": out, "total": total} if limit or offset else {"claims": out}
 
 
 @router.get("/events")
@@ -285,11 +319,16 @@ def list_events(user: Staff, limit: Annotated[int, Query(ge=1, le=1000)] = 300) 
 @router.get("/claims/{claim_id}")
 def get_claim(claim_id: str, user: AnyUser) -> dict:
     with db() as s:
-        c = load_claim(s, claim_id, user)
-        d = claim_to_dict(c, with_events=True)
-        d["attachments"] = _attachments(s, claim_id)
-        d["customer"] = customer_contact(s, c.policy_no)  # how the ops team reaches them. Not among the copilot's tools
-        return present(d, user)
+        return claim_detail(s, load_claim(s, claim_id, user), user)
+
+
+def claim_detail(s: Session, c: models.Claim, user: Principal) -> dict:
+    """A claim with its history, files and customer, as this caller may see it."""
+    s.flush()
+    d = claim_to_dict(c, with_events=True)
+    d["attachments"] = _attachments(s, c.claim_id)
+    d["customer"] = customer_contact(s, c.policy_no)  # how the ops team reaches them. Not among the copilot's tools
+    return present(d, user)
 
 
 def customer_contact(s: Session, policy_no: str) -> dict | None:
@@ -546,12 +585,15 @@ def next_claim_id(s: Session) -> str:
 
 
 @router.post("/claims", status_code=201)
-def create_claim(body: NewClaim, user: Filer) -> dict:
+def create_claim(body: NewClaim, user: Filer, request: Request) -> Any:
     check_policy(user, body.policy_no)
     if user.is_customer and (body.claim_id or body.reported_at):
         # posting an existing id replaces that claim, so a customer can't choose one
         raise HTTPException(422, "claim_id and reported_at are set by ClaimDesk. Leave them out.")
+    idem = Idempotency(request, user, body)
     with db() as s:
+        if seen := idem.replay(s):
+            return seen
         p = s.get(models.Policy, body.policy_no)
         if not p:
             raise HTTPException(404, "policy not found")
@@ -564,13 +606,14 @@ def create_claim(body: NewClaim, user: Filer) -> dict:
             # re-filing the same id (e.g. a test script without a reset) replaces the old claim
             # instead of crashing on the primary key
             old = s.get(models.Claim, claim_id)
+            version = old.version + 1 if old else 1  # a re-posted claim goes on counting, so an open page sees it changed
             if old:
                 s.execute(delete(models.Notification).where(models.Notification.claim_id == claim_id))
                 s.execute(delete(models.Attachment).where(models.Attachment.claim_id == claim_id))
                 s.delete(old)  # its events go with it (cascade)
                 s.flush()
         else:
-            claim_id = next_claim_id(s)
+            claim_id, version = next_claim_id(s), 1
         at = body.reported_at or now_ist()
         documents = list(body.documents_submitted)
         if quote and body.claim_type != "theft" and "REPAIR_ESTIMATE" not in documents:
@@ -609,6 +652,7 @@ def create_claim(body: NewClaim, user: Filer) -> dict:
             engine_reason=engine_reason,
             # fast track is an approval by rule R7, so the amount is fixed now
             approved_amount_inr=payout_inr if status == "FAST_TRACK_APPROVED" else None,
+            version=version,
         )
         s.add(c)
         if quote and body.quotation:
@@ -635,29 +679,25 @@ def create_claim(body: NewClaim, user: Filer) -> dict:
             )
         )
         for n in res["notifications"]:
-            s.add(
-                models.Notification(
-                    claim_id=claim_id,
-                    template=n["template"],
-                    to_role=n["to_role"],
-                    message=n["message"],
-                    created_at=at,
-                )
-            )
+            notify(s, claim_id, body.policy_no, n["template"], n["to_role"], n["message"], at)
+        # Part C contract shape
+        answer = present(
+            {
+                "claim_id": claim_id,
+                "status": status,
+                "flags": res["flags"],
+                "estimated_payable_inr": payout_inr,
+                "missing_documents": res["missing"],
+                "notifications": [n["template"] for n in res["notifications"]],
+            },
+            user,
+        )
+        idem.remember(s, answer, 201)
         try:
             s.commit()
         except IntegrityError:  # someone took this number by hand between our check and now
             raise HTTPException(409, f"Claim {claim_id} is being filed by another request. Try again.") from None
-        # Part C contract shape
-        answer = {
-            "claim_id": claim_id,
-            "status": status,
-            "flags": res["flags"],
-            "estimated_payable_inr": payout_inr,
-            "missing_documents": res["missing"],
-            "notifications": [n["template"] for n in res["notifications"]],
-        }
-        return present(answer, user)
+        return answer
 
 
 def recheck(s, c: models.Claim, why: str) -> None:
@@ -704,7 +744,7 @@ def recheck(s, c: models.Claim, why: str) -> None:
     )
     for n in res["notifications"]:
         if n["template"] != "ACK":  # the claim was acknowledged when it was filed
-            s.add(models.Notification(claim_id=c.claim_id, template=n["template"], to_role=n["to_role"], message=n["message"], created_at=at))
+            notify(s, c.claim_id, c.policy_no, n["template"], n["to_role"], n["message"], at)
 
 
 OPEN_FOR_CUSTOMER = {"NEW", "DOCS_PENDING", "MANUAL_REVIEW", "SENIOR_REVIEW", "CUSTOMER_CONFIRMATION_PENDING", "REJECT_RECOMMENDED"}
@@ -715,11 +755,11 @@ class DocumentsBody(BaseModel):
 
 
 @router.post("/claims/{claim_id}/documents")
-def add_documents(claim_id: str, body: DocumentsBody, user: Customer) -> dict:
+def add_documents(claim_id: str, body: DocumentsBody, user: Customer, request: Request) -> dict:
     """Customer sends documents they were missing. If the claim was waiting on documents and
     nothing is missing any more, the engine carries on from R4."""
     with db() as s:
-        c = load_claim(s, claim_id, user)
+        c = lock_claim(s, claim_id, user, request)
         if c.status not in OPEN_FOR_CUSTOMER:
             raise HTTPException(409, "This claim is already decided, so it can't take new documents.")
         allowed = set(rules.DOCS_BY_TYPE.get(c.claim_type, []))
@@ -731,16 +771,17 @@ def add_documents(claim_id: str, body: DocumentsBody, user: Customer) -> dict:
         s.add(models.ClaimEvent(claim_id=claim_id, at=now_ist(), actor="customer", action="NOTE", note=f"Sent documents: {', '.join(new)}"))
         if c.status == "DOCS_PENDING" and not rules.missing_documents(c.claim_type, have + new):
             recheck(s, c, "the missing documents arrived")
+        answer = claim_detail(s, c, user)
         s.commit()
-        return get_claim(claim_id, user)
+        return answer
 
 
 @router.post("/claims/{claim_id}/quotation")
-def upload_quotation(claim_id: str, body: QuotationIn, user: Customer) -> dict:
+def upload_quotation(claim_id: str, body: QuotationIn, user: Customer, request: Request) -> dict:
     """Customer uploads the garage's quotation after filing (e.g. they picked a garage first)."""
     data, kind = _decode_quotation(body)
     with db() as s:
-        c = load_claim(s, claim_id, user)
+        c = lock_claim(s, claim_id, user, request)
         if c.status not in OPEN_FOR_CUSTOMER:
             raise HTTPException(409, "This claim is already decided, so it can't take a new quotation.")
         at = now_ist()
@@ -756,8 +797,9 @@ def upload_quotation(claim_id: str, body: QuotationIn, user: Customer) -> dict:
         )
         if c.status == "DOCS_PENDING" and not rules.missing_documents(c.claim_type, have):
             recheck(s, c, "the quotation arrived")
+        answer = claim_detail(s, c, user)
         s.commit()
-        return get_claim(claim_id, user)
+        return answer
 
 
 @router.get("/attachments/{attachment_id}")
@@ -782,7 +824,7 @@ DECIDED = {"APPROVED", "FAST_TRACK_APPROVED", "SETTLED", "REJECTED", "AUTO_CLOSE
 
 
 @router.post("/claims/{claim_id}/estimate")
-def price_quotation(claim_id: str, body: PriceBody, user: Surveyor) -> dict:
+def price_quotation(claim_id: str, body: PriceBody, user: Surveyor, request: Request) -> Any:
     """A surveyor types the garage quotation's lines (the customer never prices repairs).
     The first time a claim is priced, the engine runs again so R4–R8 judge the real payout
     (fast track, NCB advice to the customer, senior or manual review)."""
@@ -792,8 +834,11 @@ def price_quotation(claim_id: str, body: PriceBody, user: Surveyor) -> dict:
         raise HTTPException(400, "Add at least one line with an amount.")
     if any(x["part_type"] not in rules.DEPRECIATION and x["part_type"] != "metal" for x in lines):
         raise HTTPException(400, "Part type must be plastic, rubber, fibreglass, glass, paint, metal or labour.")
+    idem = Idempotency(request, user, body)
     with db() as s:
-        c = load_claim(s, claim_id, user)
+        if seen := idem.replay(s):
+            return seen
+        c = lock_claim(s, claim_id, user, request)
         if c.status in DECIDED:
             raise HTTPException(409, "This claim is already decided; its estimate is locked.")
         first_pricing = not c.estimate_json
@@ -811,8 +856,10 @@ def price_quotation(claim_id: str, body: PriceBody, user: Surveyor) -> dict:
         )
         if first_pricing and c.status in ("NEW", "MANUAL_REVIEW", "DOCS_PENDING"):
             recheck(s, c, f"{surveyor} priced the quotation")
+        answer = claim_detail(s, c, user)
+        idem.remember(s, answer)
         s.commit()
-        return get_claim(claim_id, user)
+        return answer
 
 
 class StatusUpdate(BaseModel):
@@ -828,10 +875,13 @@ class StatusUpdate(BaseModel):
 
 
 @router.post("/claims/{claim_id}/status")
-def update_status(claim_id: str, body: StatusUpdate, user: Surveyor) -> dict:
+def update_status(claim_id: str, body: StatusUpdate, user: Surveyor, request: Request) -> Any:
     surveyor = acting_name(user, body.surveyor)
+    idem = Idempotency(request, user, body)
     with db() as s:
-        c = load_claim(s, claim_id, user)
+        if seen := idem.replay(s):
+            return seen
+        c = lock_claim(s, claim_id, user, request)
         if body.status in REJECT_STATUSES and (body.decision != 0 or not body.comment.strip()):
             raise HTTPException(400, "A rejection requires decision=0 and a written reason.")
         if body.status in APPROVE_STATUSES:
@@ -853,11 +903,7 @@ def update_status(claim_id: str, body: StatusUpdate, user: Surveyor) -> dict:
                 ask = f"{surveyor} needs more from you: {body.comment.strip()}"
             else:
                 ask = f"{surveyor} needs to check one more thing on your claim. We'll be in touch shortly."
-            s.add(
-                models.Notification(  # the text the surveyor edited always wins
-                    claim_id=claim_id, template="DOCS_MISSING", to_role="customer", message=custom_msg or ask, created_at=at
-                )
-            )
+            notify(s, claim_id, c.policy_no, "DOCS_MISSING", "customer", custom_msg or ask, at)  # the text the surveyor edited always wins
         # B4: the engine never sends a rejection; when a *person* decides, the customer is told
         # (B4: FAST_TRACK_APPROVED → APPROVED with the amount, also when a person sets it)
         if body.status in ("APPROVED", "FAST_TRACK_APPROVED", "REJECTED"):
@@ -867,11 +913,7 @@ def update_status(claim_id: str, body: StatusUpdate, user: Surveyor) -> dict:
                 if approved
                 else f"We couldn't approve claim {claim_id}. Reason from {surveyor}: {body.comment.strip()}"
             )
-            s.add(
-                models.Notification(
-                    claim_id=claim_id, template="APPROVED" if approved else "REJECTED", to_role="customer", message=custom_msg or msg, created_at=at
-                )
-            )
+            notify(s, claim_id, c.policy_no, "APPROVED" if approved else "REJECTED", "customer", custom_msg or msg, at)
         # audit line: "<Surveyor> - Claim Verified <claim_id>, Decision made <1|0>"
         verdict = "" if body.decision is None else f", Decision made {body.decision}"
         s.add(
@@ -885,13 +927,16 @@ def update_status(claim_id: str, body: StatusUpdate, user: Surveyor) -> dict:
                 note=f"{surveyor} - Claim Verified {claim_id}{verdict}" + (f" | {body.comment}" if body.comment else ""),
             )
         )
-        s.commit()
         if body.copilot_run_id:
             from .agent import record_decision
 
-            record_decision(body.copilot_run_id, claim_id, surveyor, body.status, body.approved_amount_inr, custom_msg)
-        s.expire_all()  # record_decision added its own audit line
-        return claim_to_dict(c, with_events=True)
+            record_decision(body.copilot_run_id, claim_id, surveyor, body.status, body.approved_amount_inr, custom_msg, s)
+        s.flush()
+        s.expire(c, ["events"])  # with the copilot's line, if there is one
+        answer = claim_to_dict(c, with_events=True)
+        idem.remember(s, answer)
+        s.commit()
+        return answer
 
 
 class NoteBody(BaseModel):
@@ -927,14 +972,14 @@ class CustomerDecision(BaseModel):
 
 
 @router.post("/claims/{claim_id}/customer-decision")
-def customer_decision(claim_id: str, body: CustomerDecision, user: Customer) -> dict:
+def customer_decision(claim_id: str, body: CustomerDecision, user: Customer, request: Request) -> dict:
     """Customer answers the honest NCB advisory (R6). Proceed → triage continues at R7/R8
     (fast track if payout ≤ ₹25,000 at a network garage, else manual review);
     withdraw → claim closed, NCB kept. Either way it lands in the audit trail."""
     if body.decision not in ("proceed", "withdraw"):
         raise HTTPException(400, "decision must be 'proceed' or 'withdraw'")
     with db() as s:
-        c = load_claim(s, claim_id, user)
+        c = lock_claim(s, claim_id, user, request)
         if c.status != "CUSTOMER_CONFIRMATION_PENDING":
             raise HTTPException(409, "This claim isn't waiting for your confirmation any more.")
         at = now_ist()
@@ -964,19 +1009,21 @@ def customer_decision(claim_id: str, body: CustomerDecision, user: Customer) -> 
             c.engine_reason = reason
             if new_status == "FAST_TRACK_APPROVED":
                 c.approved_amount_inr = r.payable_inr
-                s.add(
-                    models.Notification(
-                        claim_id=claim_id,
-                        template="APPROVED",
-                        to_role="customer",
-                        message=f"Good news: your claim is approved for {rules.inr(r.payable_inr)}. The cashless repair can start.",
-                        created_at=at,
-                    )
+                notify(
+                    s,
+                    claim_id,
+                    c.policy_no,
+                    "APPROVED",
+                    "customer",
+                    f"Good news: your claim is approved for {rules.inr(r.payable_inr)}. The cashless repair can start.",
+                    at,
                 )
         c.status = new_status
         c.status_updated_at = at
+        s.flush()
+        answer = present(claim_to_dict(c, with_events=True), user)
         s.commit()
-        return present(claim_to_dict(c, with_events=True), user)
+        return answer
 
 
 @router.get("/notifications")
@@ -988,7 +1035,19 @@ def list_notifications(user: Staff, claim_id: str | None = None) -> dict:
             q = q.where(models.Notification.claim_id == claim_id)
         return {
             "notifications": [
-                {"id": n.id, "claim_id": n.claim_id, "template": n.template, "to_role": n.to_role, "message": n.message, "created_at": n.created_at}
+                {
+                    "id": n.id,
+                    "claim_id": n.claim_id,
+                    "template": n.template,
+                    "to_role": n.to_role,
+                    "message": n.message,
+                    "created_at": n.created_at,
+                    # the email (CP-20): pending, sent, failed (tried again later) or dead (given up)
+                    "to_address": n.to_address,
+                    "delivery_status": n.delivery_status,
+                    "attempts": n.attempts,
+                    "sent_at": n.sent_at.astimezone(IST).strftime("%Y-%m-%dT%H:%M:%S") if n.sent_at else None,
+                }
                 for n in s.execute(q).scalars()
             ]
         }

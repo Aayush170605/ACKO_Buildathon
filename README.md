@@ -14,7 +14,7 @@ Built for the ACKO AI-led Buildathon (12 Dec 2026), then upgraded: PostgreSQL wi
 | Decision log (5–8 lines on top, full running log below) | [DECISION_LOG.md](DECISION_LOG.md) |
 | Screenshots of the running apps | [Screenshots](#screenshots) · `docs/screenshots/` |
 | Copilot tool-call log | Ops app → **Copilot log**, the `agent_runs` / `agent_steps` tables, and `logs/copilot.jsonl` |
-| Self-tests | `Python_CheckingScript.py` → **7/7** · `Demo_CheckingScript.py` → **51/51** (53/53 with a Groq key) · `pytest` → **690 tests** |
+| Self-tests | `Python_CheckingScript.py` → **7/7** · `Demo_CheckingScript.py` → **51/51** (53/53 with a Groq key) · `pytest` → **769 tests** · load test → [docs/PERFORMANCE.md](docs/PERFORMANCE.md) |
 
 ---
 
@@ -35,6 +35,7 @@ The first run takes a minute or two. It writes `.env` (with a fresh login secret
 | Live database | http://localhost:8000/database | `aayush` (also at `/database` on :3000 and :3001) |
 | Admin: people and access | http://localhost:3001/admin | `aayush` (the admin only) |
 | API docs | http://localhost:8000/docs | "Authorize" with a staff login |
+| Emails (Mailpit) | http://localhost:8025 | no login: every email the worker sends lands here, nothing leaves this machine |
 
 | Staff login | Role | Can |
 |---|---|---|
@@ -51,6 +52,14 @@ docker compose down
 ```
 stops ClaimDesk. Your claims stay in a Docker volume and are there next time.
 
+Background work (copilot reviews, emails, the hourly SLA run) is done by the **worker**. To watch it, or to run three of them:
+```bash
+docker compose logs -f api worker
+```
+```bash
+docker compose up -d --scale worker=3
+```
+
 <details>
 <summary>Settings (.env)</summary>
 
@@ -65,7 +74,10 @@ Every setting is explained in [.env.example](.env.example). `start.sh` adds new 
 | `DATABASE_URL` | (empty) | Another PostgreSQL, for running without Docker |
 | `WEB_BIND` | `127.0.0.1` | `0.0.0.0` lets other devices on your network open the two apps |
 | `GROQ_API_KEY`, `GROQ_MODEL`, `COPILOT_MAX_STEPS` | (empty), `openai/gpt-oss-120b`, 12 | The copilot ([why this model](#level-3-option-chosen-3b--claims-reviewer-copilot)) |
-| `CLAIMDESK_SLA_SCHEDULER` | `on` | The hourly SLA job when you run without Docker. In Docker it is off for now; `POST /api/admin/run-sla` always works |
+| `CLAIMDESK_SLA_SCHEDULER` | `on` | The worker runs the SLA job at every full hour (IST), never at start-up. Set `off` for demos, the checkers and load tests; `POST /api/admin/run-sla` always works |
+| `WEB_CONCURRENCY` | `2` | API processes. Any number works: the copilot runs on the worker |
+| `POLL_INTERVAL`, `JOB_VISIBILITY_TIMEOUT` | `1`, `600` | How often an idle worker looks for jobs (seconds), and how long a job may go without a heartbeat before another worker takes it over |
+| `SMTP_HOST`, `SMTP_PORT`, `ALLOW_EXTERNAL_SMTP` | `localhost`, `1025`, `false` | The mail server. In Docker it is Mailpit. Only Mailpit or this machine unless `ALLOW_EXTERNAL_SMTP=true`, and only to made-up `@example.test` addresses |
 </details>
 
 <details>
@@ -84,6 +96,9 @@ Then one terminal each for:
 ./venv/bin/uvicorn backend.main:app --port 8000
 ```
 ```bash
+./venv/bin/python -m backend.worker
+```
+```bash
 node customer-app/server.js
 ```
 ```bash
@@ -96,7 +111,7 @@ node ops-app/server.js
 ```bash
 docker compose up -d --wait postgres && ./venv/bin/pytest --cov=backend
 ```
-690 tests on a real PostgreSQL database of their own (`claimdesk_test`), 98% of the backend covered. They never call Groq: the copilot tests use a scripted model. CI runs them on every push, with ruff, mypy and both Docker builds.
+769 tests on a real PostgreSQL database of their own (`claimdesk_test`), 97% of the backend covered. Background jobs run in the test itself (`worker.drain()`), and email goes to a stand-in mail server. They never call Groq: the copilot tests use a scripted model. CI runs them on every push, with ruff, mypy and both Docker builds.
 
 The two checkers use only the Python standard library and talk to a running API. **Both reset the database they point at.**
 
@@ -167,15 +182,24 @@ More screens are in [`docs/screenshots/`](docs/screenshots/): the garage list, t
                               ┌────────────────────┐      │  sla.py      SLA job              │      │  claim_events   │
                               │ migrate (runs once)│      │  agent.py    3B copilot           │      │  notifications  │
                               │  alembic + seed    │      │  db_admin.py /database page       │      │  attachments    │
-                              └────────────────────┘      └─────────────────┬─────────────────┘      │  users          │
-                                                                            ▼                        │  agent_runs     │
-                                                          Groq (chat API with tool calling)          │  agent_steps    │
-                                                          key in .env, never in code or an image     └─────────────────┘
+                              └────────────────────┘      └───────────────────────────────────┘      │  users          │
+                                                          ┌───────────────────────────────────┐      │  agent_runs     │
+                              ┌────────────────────┐      │ worker × 1..n (python -m          │─────►│  agent_steps    │
+                              │ mailpit  :8025     │◄─────│   backend.worker)                 │      │  jobs           │
+                              │  catches the email │ SMTP │  copilot reviews, emails,         │      │  workers        │
+                              └────────────────────┘      │  the hourly SLA run               │      │  idempotency_   │
+                                                          └─────────────────┬─────────────────┘      │   keys          │
+                                                                            ▼                        └─────────────────┘
+                                                          Groq (chat API with tool calling)
+                                                          key in .env, never in code or an image
 ```
 
 - **One rules engine, no LLM.** `backend/rules.py` is plain Python. `routes.run_engine()` runs documents → payout → flags → triage in one place. It runs when a claim is filed, and again when the claim gets new facts (documents arrive, or a surveyor prices the quotation).
 - **The LLM sits only in the copilot,** and the copilot only reads. It calls the same engine functions as tools and cannot change anything.
-- **Audit trail:** every change goes to `claim_events` (who, when, from → to, note). **Outbox:** messages go to `notifications`; nothing is really sent.
+- **Audit trail:** every change goes to `claim_events` (who, when, from → to, note). **Outbox:** messages go to `notifications`, and a worker emails each one to Mailpit (see below).
+- **Job queue in PostgreSQL** (`jobs`, no Redis): a job is written in the same transaction as the change that needs it, so it exists exactly when the change was saved. Workers take jobs with `FOR UPDATE SKIP LOCKED`, so two workers never take the same one; a job whose worker stops sending a heartbeat is taken over after `JOB_VISIBILITY_TIMEOUT`; a failed job is tried again later (5 s, 10 s, 20 s … up to 10 minutes) and is marked dead after its last try. A job can therefore run twice, so every job is written to be safe when repeated. Copilot reviews take turns (one at a time across all workers, because of Groq's free-tier limit) and the SLA run takes a database lock, so two runs never overlap.
+- **Safe repeats:** filing a claim, pricing, a decision, Add Vehicle Insurance and starting a copilot review accept an `Idempotency-Key` header. The same key with the same body gives the first answer again (header `Idempotent-Replayed: true`) and does nothing twice; the same key with another body is `422`. Keys last 24 hours.
+- **Edit conflicts:** every claim has a `version`, raised by each change. A change sent with `If-Match: <version>` is refused with `409` (`"error": "version_conflict"`) when someone else changed the claim first; the ops page then offers Reload, and nothing was saved.
 - **Logins:** staff use a username and password, customers their email and password. Both get a signed token for 30 minutes. The role is checked on every call, and a customer only ever reaches the policies of their own account; anything else answers 404. Internal reasons, fraud flags and a recommended rejection never leave the server for a customer.
 - **Uploads:** garage quotations are stored in `attachments`. The backend checks the file's own bytes for a PDF/PNG/JPEG/WEBP signature, with a 5 MB limit.
 
@@ -205,11 +229,15 @@ flowchart LR
 ```
 backend/
   settings.py    every setting, read once from the environment and .env
-  main.py        app, /api/health, /api/admin/*, hourly SLA loop
+  main.py        app, /api/health, /api/admin/*, the 409 and 503 answers
   auth.py        login, tokens, the role rule of every endpoint
   routes.py      claims, run_engine/recheck, quotation upload + pricing, status/notes, outbox
   rules.py       depreciation, payout, documents, flags, triage R1–R8, notifications
-  sla.py         SLA rules S1–S3
+  sla.py         SLA rules S1–S3, and the hourly job the worker runs
+  queue.py       the job queue in PostgreSQL: add, take, finish, retry, take over lost jobs
+  worker.py      python -m backend.worker: runs the jobs, plans the hourly SLA run
+  mail.py        notify() writes a message and its email job; the worker sends it to Mailpit
+  idempotency.py the Idempotency-Key header: the same request twice is done once
   agent.py       Level 3B copilot: rulebook, read-only tools, agent loop, guardrails, /api/agent/*
   seed.py        first data, staff logins, reset   (reset keeps the copilot log and the logins)
   users.py       add a login, change a role or password: python -m backend.users (the rules for both)
@@ -226,7 +254,8 @@ customer-app/    index.html, app.js, style.css, server.js (only without Docker)
 ops-app/         index.html, app.js (lists), claim.js (claim page, pricing), copilot.js, style.css,
                  server.js (only without Docker)
 docker/          nginx image and rules, database set-up script
-docs/            rbac.md (roles), baseline.md (before the upgrade), screenshots
+docs/            rbac.md (roles), baseline.md (before the upgrade), PERFORMANCE.md (load test), screenshots
+load/            k6 load test: smoke.js, load.js, results/ (the raw output of every run)
 tests/           pytest suite
 .github/workflows/ci.yml     lint, types, tests, Docker builds
 Python_CheckingScript.py     the kit's practice checker
@@ -310,7 +339,7 @@ MP-1001 has zero-dep, so nothing is depreciated: ₹11,000 − ₹1,000 = ₹10,
 - **Example (right after a reset):** `{"actions":[{"claim_id":"CL-0111","action":"REMINDER_SENT"},{"claim_id":"CL-0113","action":"AUTO_CLOSED"},{"claim_id":"CL-0115","action":"SLA_BREACH"}]}`
 
 ### POST /api/agent/review (Level 3B)
-- **What it does:** starts a copilot review of one claim in `MANUAL_REVIEW` or `SENIOR_REVIEW`. It runs in the background; poll the run for progress.
+- **What it does:** starts a copilot review of one claim in `MANUAL_REVIEW` or `SENIOR_REVIEW`. The run and its job are saved together and a worker does the review; poll the run for progress. While it waits, the run says so (`worker: {job, online}`). One review per claim at a time (`409` for a second one). Accepts `Idempotency-Key`.
 - **Request body:** `{"claim_id": "CL-0115", "instruction": "optional free text"}`
 - **Response:** `202` with the run: `{id, claim_id, surveyor, model, status: "running", steps: [...], recommendation: null, guardrails: null, outcome: null}`. Errors: `403` for anyone who isn't a surveyor or the ops lead, `409` if the claim isn't in review, `503` if no key is set.
 - **Example:** `curl -H "Authorization: Bearer $TOKEN" -X POST localhost:8000/api/agent/review -H 'Content-Type: application/json' -d '{"claim_id":"CL-0115"}'`
@@ -324,20 +353,20 @@ MP-1001 has zero-dep, so nothing is depreciated: ₹11,000 − ₹1,000 = ₹10,
 ### POST /api/claims/{id}/status
 - **What it does:** a surveyor's decision. Approving needs `decision: 1`. Rejecting needs `decision: 0` and a written reason. Approve and reject queue a customer message. With `copilot_run_id`, the server records whether the person **accepted** the copilot's draft as is or **edited** it (decision, amount or message).
 - **Request body:** `{status, decision, comment, approved_amount_inr, customer_message?, copilot_run_id?}`. `customer_message` is the reviewed draft and becomes the outbox text. The surveyor's name comes from the login; a `surveyor` field is still accepted, but has to match it.
-- **Response:** the updated claim with its events. `403` for anyone who isn't a surveyor or the ops lead, `400` for a rejection with no reason.
+- **Response:** the updated claim with its events and new `version`. `403` for anyone who isn't a surveyor or the ops lead, `400` for a rejection with no reason, `409` `version_conflict` when `If-Match` names an older version. Accepts `Idempotency-Key`.
 - **Example:** `curl -H "Authorization: Bearer $TOKEN" -X POST localhost:8000/api/claims/CL-0115/status -H 'Content-Type: application/json' -d '{"status":"APPROVED","decision":1,"approved_amount_inr":21600,"comment":"photos match","copilot_run_id":1}'`
 
 ### POST /api/claims/{id}/estimate
 - **What it does:** a surveyor prices the garage's quotation. The first pricing re-runs the engine on the real payout, which can fast-track the claim, send the NCB advice, or send it to senior review. Locked (`409`) once the claim is decided.
 - **Request body:** `{estimate: [{item, part_type, amount_inr}], comment}`
-- **Response:** the updated claim (new `status`, `engine_reason`, `estimate`)
+- **Response:** the updated claim (new `status`, `engine_reason`, `estimate`, `version`). Accepts `Idempotency-Key` and `If-Match`, like the decision above.
 - **Example:** `curl -H "Authorization: Bearer $TOKEN" -X POST localhost:8000/api/claims/CL-0115/estimate -H 'Content-Type: application/json' -d '{"estimate":[{"item":"Front bumper","part_type":"plastic","amount_inr":9000},{"item":"Labour","part_type":"labour","amount_inr":2500}]}'`
 
 ### Every other endpoint
 
 | Method & path | What it does | Request body | Response | Example |
 |---|---|---|---|---|
-| `GET /api/claims?status=&policy_no=&sort=` | Claims list for the queue and Track | — | `{"claims": [{claim_id, status, flags, engine_reason, holder_first_name, make_model, has_quotation, …}]}`. Staff also get `payout_inr`, today's payout | `curl -H "Authorization: Bearer $TOKEN" 'localhost:8000/api/claims?status=MANUAL_REVIEW'` |
+| `GET /api/claims?status=&policy_no=&sort=&limit=&offset=` | Claims list for the queue and Track. With `limit` (1–1,000) and `offset`, one page and a `total` | — | `{"claims": [{claim_id, status, version, flags, engine_reason, holder_first_name, make_model, has_quotation, …}]}`. Staff also get `payout_inr`, today's payout | `curl -H "Authorization: Bearer $TOKEN" 'localhost:8000/api/claims?status=MANUAL_REVIEW'` |
 | `GET /api/claims/{id}` | One claim with events, attachments and the customer's contact | — | claim object + `events[]`, `attachments[]`, `customer` | `curl -H "Authorization: Bearer $TOKEN" localhost:8000/api/claims/CL-0115` |
 | `GET /api/events?limit=` | Latest changes on all claims, newest first (staff). `limit` is 300 by default, at most 1,000 | — | `{"events": [{claim_id, holder_first_name, make_model, at, actor, action, from_status, to_status, note}]}` | `curl -H "Authorization: Bearer $TOKEN" 'localhost:8000/api/events?limit=20'` |
 | `POST /api/auth/login` | Staff login (form fields `username`, `password`) | form | `{access_token, token_type, expires_in}`, or `401` | see above |
@@ -354,7 +383,7 @@ MP-1001 has zero-dep, so nothing is depreciated: ₹11,000 − ₹1,000 = ₹10,
 | `GET /api/attachments/{id}` | The uploaded file, inline | — | file bytes (PDF/PNG/JPEG/WEBP) | `curl -H "Authorization: Bearer $TOKEN" -O localhost:8000/api/attachments/1` |
 | `POST /api/claims/{id}/customer-decision` | Customer's answer to the NCB advice | `{"decision": "proceed" \| "withdraw"}` | updated claim (R7/R8 or `WITHDRAWN`) | `curl -H "Authorization: Bearer $CUSTOMER" -X POST localhost:8000/api/claims/CL-0902/customer-decision -H 'Content-Type: application/json' -d '{"decision":"proceed"}'` |
 | `POST /api/claims/{id}/note` | Audit-trail note | `{comment, copilot_run_id?}` | updated claim | `curl -H "Authorization: Bearer $TOKEN" -X POST localhost:8000/api/claims/CL-0115/note -H 'Content-Type: application/json' -d '{"comment":"called the garage"}'` |
-| `GET /api/notifications?claim_id=` | Outbox, newest first | — | `{"notifications": [{template, to_role, message, created_at}]}` | `curl -H "Authorization: Bearer $TOKEN" 'localhost:8000/api/notifications?claim_id=CL-0115'` |
+| `GET /api/notifications?claim_id=` | Outbox, newest first, with how each email went | — | `{"notifications": [{template, to_role, message, created_at, to_address, delivery_status: "pending"\|"sent"\|"failed"\|"dead", attempts, sent_at}]}` | `curl -H "Authorization: Bearer $TOKEN" 'localhost:8000/api/notifications?claim_id=CL-0115'` |
 | `GET /api/surveyors` | Staff names and what they do | — | `{"surveyors": [{name, line}]}` | `curl -H "Authorization: Bearer $TOKEN" localhost:8000/api/surveyors` |
 | `GET /api/demo-customers` | The seeded customers for the login page, with the demo password (development only) | — | `{password, customers: [{name, email, cars, claims, needs_you}]}` | `curl localhost:8000/api/demo-customers` |
 | `GET /api/health` | Status, which database, row counts | — | `{ok, db_file, policies, claims}` | `curl localhost:8000/api/health` |
@@ -438,13 +467,13 @@ MP-1001 has zero-dep, so nothing is depreciated: ₹11,000 − ₹1,000 = ₹10,
 - [x] **New design (17 Dec):** the customer app, the ops app and the database page share one look and one set of plain words, work from phone to wide screen, and keep what you typed when a session ends.
 - [x] **Customer accounts (17 Dec):** a `customers` table (name, unique email, password hash, optional phone) that every policy points to. Sign up together with the first car's insurance, Add Vehicle Insurance for more cars, log in with email and password, and pick a car instead of typing a policy number. The 12 policy holders of the data kit come back as customers on every reset (`backend/data/customers.json`).
 - [x] **People and access (17 Dec):** an Admin page in the ops app (http://localhost:3001/admin) to add people, change what they may do, set passwords, switch logins off or remove them, with a history of every change. Only the admin sees it
-- [ ] **Still to come:** a job queue with a worker for the copilot and the SLA job, real email, safe repeats and edit conflicts, and measuring the copilot's answers.
+- [x] **Upgrade, phase 2 (17 Dec):** a job queue in PostgreSQL with a worker you can run several of (copilot reviews, emails, the hourly SLA run), safe repeats with `Idempotency-Key`, edit conflicts caught by a claim `version`, every message emailed to Mailpit by the worker, and a load test with k6: 50 users, three runs, no failed request, median p95 15.5 ms ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)). Tried in Docker: 3 workers sent 300 emails with no repeat, a worker killed in the middle of a job lost nothing, and the API and workers carried on after PostgreSQL was stopped for 30 s.
+- [ ] **Still to come:** measuring the copilot's answers, metrics.
 - **Known limits:**
-  - One API process for now, because a copilot run lives in the memory of the process that started it. In Docker the hourly SLA job is off until it gets its worker.
   - The copilot is text-only: photos and the quotation image are checked by the surveyor (the copilot lists them under "For you to check").
   - Signing up doesn't check the email address or the policy with an insurer's records, and there is no "forgot password" yet. A real insurer would add both.
   - Fire documents are our assumption (see the product note).
-  - Messages go to an outbox table, not real SMS or email.
+  - Email goes to Mailpit only, to made-up addresses (`mp-1004@example.test`, `ops-team@example.test`). No SMS.
 
 ## Data
 

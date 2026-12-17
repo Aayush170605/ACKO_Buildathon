@@ -10,8 +10,9 @@ from email.message import Message
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from backend import agent, models
+from backend import agent, models, worker
 
 READ_TOOLS = {"get_claim", "get_policy", "get_policy_claims", "calculate_payout", "check_rules", "get_garage", "lookup_rule", "get_outbox"}
 CLAIM = "CL-0115"
@@ -40,7 +41,7 @@ class FakeModel:
     def __call__(self, cfg, messages, on_wait=None):
         self.seen.append(json.loads(json.dumps(messages)))
         turn = self.turns.pop(0)
-        if isinstance(turn, Exception):
+        if isinstance(turn, BaseException):  # SystemExit stands for a worker that was killed
             raise turn
         if isinstance(turn, str):
             message = {"content": turn}
@@ -62,20 +63,25 @@ def model(monkeypatch):
     monkeypatch.setattr(agent, "chat", fake)
     monkeypatch.setattr(agent, "settings", replace(agent.settings, groq_api_key="fake", copilot_max_steps=6))
     monkeypatch.setattr(agent, "_jsonl", lambda *a, **k: None)
-
-    def run_now(run_id, cfg, messages, follow_up):  # in the test's own thread, so it is finished when the call returns
-        agent._running.add(run_id)
-        agent._loop(run_id, cfg, messages, follow_up)
-
-    monkeypatch.setattr(agent, "_start_thread", run_now)
     return fake
 
 
 def review(api, model, *turns, claim=CLAIM):
+    """Start a review, let a worker do it (in this thread), and return the finished run."""
     model.turns = list(turns)
     r = api.surveyor.post("/api/agent/review", {"claim_id": claim, "instruction": "Is this fine?"})
     assert r.status_code == 202, r.text
-    return r.json()
+    assert r.json()["status"] == "running"  # the API only writes the run and its job
+    worker.drain()
+    return api.viewer.get(f"/api/agent/runs/{r.json()['id']}").json()
+
+
+def ask(api, run_id, question):
+    r = api.surveyor.post(f"/api/agent/runs/{run_id}/ask", {"question": question})
+    if r.status_code == 202:
+        worker.drain()
+        return api.viewer.get(f"/api/agent/runs/{run_id}").json()
+    return r
 
 
 def submit(**change):
@@ -197,7 +203,7 @@ def test_special_spaces_and_hyphens_become_ordinary_ones(api, model):
     assert run["recommendation"]["summary"] == "Not the same damage as CL-0103."
     assert run["recommendation"]["customer_message"] == "Hi, you get ₹ 21,600."
     model.turns = ["The garage asks\u00a0₹33,000."]
-    answered = api.surveyor.post(f"/api/agent/runs/{run['id']}/ask", {"question": "How much?"}).json()
+    answered = ask(api, run["id"], "How much?")
     assert answered["steps"][-1]["summary"] == "The garage asks ₹33,000."
 
 
@@ -271,8 +277,7 @@ def test_a_run_lost_in_a_restart_is_reported(api, session):
     assert run["status"] == "error" and "Interrupted" in run["error"]
 
 
-def test_a_second_review_returns_the_one_already_running(api, model, monkeypatch):
-    monkeypatch.setattr(agent, "_start_thread", lambda run_id, *a, **k: agent._running.add(run_id))
+def test_a_second_review_returns_the_one_already_running(api, model):
     first = api.surveyor.post("/api/agent/review", {"claim_id": CLAIM}).json()
     again = api.surveyor.post("/api/agent/review", {"claim_id": CLAIM}).json()
     assert first["id"] == again["id"] and again["status"] == "running"
@@ -282,7 +287,7 @@ def test_a_second_review_returns_the_one_already_running(api, model, monkeypatch
 def test_a_follow_up_question_keeps_the_conversation(api, model):
     run = review(api, model, INVESTIGATE, submit())
     model.turns = ["Because the estimate matches."]
-    after = api.surveyor.post(f"/api/agent/runs/{run['id']}/ask", {"question": "Why approve?"}).json()
+    after = ask(api, run["id"], "Why approve?")
     assert (after["status"], after["steps"][-1]["summary"]) == ("done", "Because the estimate matches.")
     asked = model.seen[-1]
     assert asked[0]["role"] == "system" and asked[-1]["content"] == "Surveyor Aarushi asks: Why approve?"
@@ -454,3 +459,97 @@ def test_rulebook_lookups(api, session):
     for tool, missing in ((agent.t_get_policy, "MP-0"), (agent.t_get_policy_claims, "MP-0"), (agent.t_get_claim, "")):
         with pytest.raises(agent.ToolError):
             tool(session, missing)
+
+
+# ---------- on the queue (CP-17)
+
+
+def test_the_run_and_its_job_are_saved_together(api, model, session):
+    run = api.surveyor.post("/api/agent/review", {"claim_id": CLAIM}).json()
+    job = session.get_one(models.Job, session.get_one(models.AgentRun, run["id"]).job_id)
+    assert (job.kind, job.status, job.payload["run_id"], job.max_attempts) == ("copilot_review", "queued", run["id"], 2)
+    assert run["worker"] == {"job": "queued", "online": False}  # the ops app says no worker is running
+
+
+def test_the_database_allows_one_running_review_per_claim(session):
+    from sqlalchemy.exc import IntegrityError
+
+    for _ in range(2):
+        session.add(models.AgentRun(claim_id=CLAIM, surveyor="Aarushi", started_at="x", status="running"))
+    with pytest.raises(IntegrityError):
+        session.commit()
+
+
+def test_an_error_from_the_model_is_final(api, model, session):
+    run = review(api, model, RuntimeError("Groq is down"))
+    assert run["status"] == "error" and "Groq is down" in run["error"]
+    assert session.get_one(models.Job, 1).status == "succeeded"  # not tried again: the queue never saw an error
+
+
+def test_a_worker_that_died_mid_review_starts_it_again_cleanly(api, model, session):
+    from sqlalchemy import func, update
+
+    from backend import queue
+
+    run = api.surveyor.post("/api/agent/review", {"claim_id": CLAIM}).json()
+    job = queue.claim_next("dies")
+    model.turns = [INVESTIGATE]  # the first worker gets one turn done, then the process is killed
+    model.turns.append(SystemExit())
+    with pytest.raises(SystemExit):
+        agent.work(job)
+    session.execute(update(models.Job).values(locked_at=func.now() - func.make_interval(0, 0, 0, 0, 0, 11)))
+    session.commit()
+    assert queue.reap(600) == []  # back in the queue for its second and last try
+    model.turns = [INVESTIGATE, submit()]
+    worker.drain()
+    after = api.viewer.get(f"/api/agent/runs/{run['id']}").json()
+    kinds = [s["kind"] for s in after["steps"]]
+    assert after["status"] == "done" and kinds[:2] == ["start", "restart"]
+    assert kinds.count("llm") == 2 and after["tokens"] == 200  # the lost turn is gone, not counted twice
+    assert session.get_one(models.Job, job.id).attempts == 2
+
+
+def test_a_review_whose_job_died_is_reported(api, model, session):
+    from backend import queue
+
+    run = api.surveyor.post("/api/agent/review", {"claim_id": CLAIM}).json()
+    job = queue.claim_next("w1")
+    queue.fail(job, "first")
+    session.expire_all()
+    j = session.get_one(models.Job, job.id)
+    j.status, j.attempts = "running", 2
+    session.commit()
+    worker.Worker("w1").tell_dead(queue.Claimed(job.id, job.kind, job.payload, 2, 2, "w1"), "gone")
+    after = api.viewer.get(f"/api/agent/runs/{run['id']}").json()
+    assert (after["status"], after["error"]) == ("error", agent.STOPPED)
+    again = api.surveyor.post("/api/agent/review", {"claim_id": CLAIM}).json()
+    assert again["id"] != run["id"]  # a new review can start
+
+
+def test_a_running_review_without_its_job_is_closed_when_someone_looks(api, model, session):
+    run = api.surveyor.post("/api/agent/review", {"claim_id": CLAIM}).json()
+    session.execute(models.Job.__table__.delete())
+    session.commit()
+    assert api.viewer.get(f"/api/agent/runs/{run['id']}").json()["error"] == agent.STOPPED
+
+
+def test_one_review_at_a_time_across_all_workers(api, model, session):
+    run = api.surveyor.post("/api/agent/review", {"claim_id": CLAIM}).json()
+    with agent.copilot_slot() as mine:  # another worker is talking to the model
+        assert mine
+        assert worker.drain() == 1
+        job = session.get_one(models.Job, 1)
+        assert (job.status, job.attempts) == ("queued", 0)  # waits its turn, without using a try
+    with agent.copilot_slot() as mine:
+        assert mine  # the lock was given back
+    assert api.viewer.get(f"/api/agent/runs/{run['id']}").json()["status"] == "running"
+
+
+def test_a_job_for_a_finished_run_does_nothing(api, model, session):
+    run = review(api, model, INVESTIGATE, submit())
+    from backend import queue
+
+    with Session(models.engine) as s, s.begin():
+        queue.enqueue(s, "copilot_review", {"run_id": run["id"], "messages": 2, "steps": 1, "tokens": 0})
+    assert worker.drain() == 1 and model.seen[-1]  # no new model call
+    assert api.viewer.get(f"/api/agent/runs/{run['id']}").json()["steps"] == run["steps"]

@@ -16,29 +16,37 @@ Safety, by construction:
 
 LLM: any OpenAI-compatible chat-completions API with tool calling. Configured in .env
 (Groq, OpenAI-compatible API). Standard library only.
+
+Where it runs: the API writes the run and its job in one transaction and answers at once; the worker
+(backend/worker.py) does the review. One review at a time across all workers, because they share one
+Groq limit per minute. An error from the model ends the run for good; only a worker that stopped in the
+middle gets a second try, which starts that part again from the beginning.
 """
 
+import contextlib
 import json
 import re
 import ssl
-import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import date
 from typing import Any
 
 import certifi
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import models, rules
+from . import models, queue, rules
 from .auth import Staff, Surveyor, acting_name
+from .idempotency import Idempotency
 from .models import engine
 from .settings import ROOT, settings
+from .worker import Busy, handles, is_online
 
 # certifi's list, because Python from python.org comes to a Mac without any certificates
 TLS = ssl.create_default_context(cafile=certifi.where())
@@ -662,14 +670,19 @@ def now_ist() -> str:
     return n()
 
 
+def _add_step(s: Session, run_id: int, kind: str, name: str = "", args=None, result=None, summary: str = "", ms: int = 0) -> int:
+    """Write one step in the caller's transaction. Returns its number."""
+    seq = (s.scalar(select(func.max(models.AgentStep.seq)).where(models.AgentStep.run_id == run_id)) or 0) + 1
+    s.add(
+        models.AgentStep(run_id=run_id, seq=seq, at=now_ist(), kind=kind, name=name, args_json=args or {}, result_json=result, summary=summary, ms=ms)
+    )
+    s.flush()
+    return seq
+
+
 def _step(run_id: int, kind: str, name: str = "", args=None, result=None, summary: str = "", ms: int = 0) -> None:
     with Session(engine) as s:
-        seq = (s.query(models.AgentStep).filter(models.AgentStep.run_id == run_id).count()) + 1
-        s.add(
-            models.AgentStep(
-                run_id=run_id, seq=seq, at=now_ist(), kind=kind, name=name, args_json=args or {}, result_json=result, summary=summary, ms=ms
-            )
-        )
+        _add_step(s, run_id, kind, name, args, result, summary, ms)
         s.commit()
 
 
@@ -693,9 +706,6 @@ def _save(run_id: int, **fields) -> None:
 
 
 # ---------------------------------------------------------------- the agent loop
-
-_running: set[int] = set()
-_lock = threading.Lock()
 
 
 def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None:
@@ -865,8 +875,6 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
 
 def _finish(run_id: int, status: str, error: str | None = None) -> None:
     _save(run_id, status=status, finished_at=now_ist(), error=error)
-    with _lock:
-        _running.discard(run_id)
 
 
 def _audit(claim_id: str, run_id: int) -> None:
@@ -889,10 +897,89 @@ def _audit(claim_id: str, run_id: int) -> None:
             s.commit()
 
 
-def _start_thread(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None:
-    with _lock:
-        _running.add(run_id)
-    threading.Thread(target=_loop, args=(run_id, cfg, messages, follow_up), daemon=True).start()
+# ---------------------------------------------------------------- on the queue
+
+REVIEW, FOLLOW_UP = "copilot_review", "copilot_followup"
+COPILOT_LOCK = 20261217  # any fixed number: held by the one worker that is talking to the model
+INTERRUPTED = "Interrupted (the backend restarted). Run the review again."
+STOPPED = "The review stopped: the worker stopped twice while running it. Run the review again."
+
+
+@contextlib.contextmanager
+def copilot_slot() -> Iterator[bool]:
+    """True for the one worker that may talk to the model now. All workers share one Groq limit per
+    minute, so two reviews at once would only slow each other down. A lock of the database session, not
+    of a transaction: none stays open while the model thinks. If the worker dies, the lock goes with it."""
+    with engine.connect() as conn:
+        got = bool(conn.execute(select(func.pg_try_advisory_lock(COPILOT_LOCK))).scalar())
+        conn.commit()
+        try:
+            yield got
+        finally:
+            if got:
+                with contextlib.suppress(Exception):
+                    conn.execute(select(func.pg_advisory_unlock(COPILOT_LOCK)))
+                    conn.commit()
+
+
+def _start_over(run_id: int, payload: dict) -> None:
+    """A second try after a worker stopped mid-review: forget what the first try did after the question."""
+    with Session(engine) as s, s.begin():
+        r = s.get_one(models.AgentRun, run_id)
+        r.messages_json = r.messages_json[: payload["messages"]]
+        r.tokens = payload["tokens"]
+        if r.recommendation_json and not payload.get("follow_up"):
+            r.recommendation_json = r.guardrails_json = None
+        s.execute(delete(models.AgentStep).where(models.AgentStep.run_id == run_id, models.AgentStep.seq > payload["steps"]))
+        _add_step(s, run_id, "restart", summary="The worker stopped in the middle of this, so it starts again.")
+
+
+def work(job: queue.Claimed) -> None:
+    """The worker's side of a review or a follow-up question. Safe to run twice: a run that is no longer
+    waiting for this job is left alone."""
+    run_id = job.payload["run_id"]
+    with Session(engine) as s:
+        r = s.get(models.AgentRun, run_id)
+        if not r or r.status != "running" or r.job_id != job.id:
+            return
+    with copilot_slot() as mine:
+        if not mine:
+            raise Busy(5)  # another review is talking to the model; this one waits its turn
+        if job.attempts > 1:
+            _start_over(run_id, job.payload)
+        with Session(engine) as s:
+            messages = list(s.get_one(models.AgentRun, run_id).messages_json)
+        _loop(run_id, config(), messages, job.kind == FOLLOW_UP)  # catches every error itself: the run ends as "error"
+
+
+def never_finished(job: queue.Claimed, error: str) -> None:
+    with Session(engine) as s, s.begin():
+        r = s.get(models.AgentRun, job.payload["run_id"])
+        if r and r.status == "running" and r.job_id == job.id:
+            r.status, r.error, r.finished_at = "error", STOPPED, now_ist()
+
+
+handles(REVIEW, on_dead=never_finished)(work)
+handles(FOLLOW_UP, on_dead=never_finished)(work)
+
+
+def _live(s: Session, r: models.AgentRun) -> bool:
+    """Is a job still going to finish this run? The job decides, not the memory of an API process."""
+    job = s.get(models.Job, r.job_id) if r.job_id else None
+    return job is not None and job.status not in ("dead", "failed")
+
+
+def _close_if_lost(s: Session, r: models.AgentRun) -> None:
+    """A run that says "running" but has no job left (a database from before the queue, or a dead job)."""
+    if r.status == "running" and not _live(s, r):
+        r.status, r.finished_at = "error", now_ist()
+        r.error = STOPPED if r.job_id else INTERRUPTED
+        s.flush()
+
+
+def _enqueue(s: Session, r: models.AgentRun, kind: str, steps: int) -> None:
+    payload = {"run_id": r.id, "messages": len(r.messages_json), "steps": steps, "tokens": r.tokens, "follow_up": kind == FOLLOW_UP}
+    r.job_id = queue.enqueue(s, kind, payload, max_attempts=2)  # a second try only after a worker died
 
 
 # ---------------------------------------------------------------- API
@@ -917,6 +1004,9 @@ def _run_dict(r: models.AgentRun, s, with_steps: bool = True) -> dict:
         "outcome_by": r.outcome_by,
         "outcome_note": r.outcome_note,
     }
+    if r.status == "running":  # what it waits for: a worker, or its turn
+        job = s.get(models.Job, r.job_id) if r.job_id else None
+        d["worker"] = {"job": job.status if job else None, "online": is_online(s)}
     steps = s.execute(select(models.AgentStep).where(models.AgentStep.run_id == r.id).order_by(models.AgentStep.seq)).scalars().all()
     d["tool_calls"] = sum(1 for x in steps if x.kind == "tool")
     if with_steps:
@@ -958,20 +1048,25 @@ class ReviewBody(BaseModel):
 
 
 @router.post("/review", status_code=202)
-def start_review(body: ReviewBody, user: Surveyor) -> dict:
+def start_review(body: ReviewBody, user: Surveyor, request: Request) -> Any:
     surveyor = acting_name(user, body.surveyor)
+    idem = Idempotency(request, user, body)
     cfg = config()
     if not cfg["api_key"] or not cfg["model"]:
         raise HTTPException(503, "The copilot isn't set up yet: put your API key in .env (GROQ_API_KEY) and restart the backend.")
     with Session(engine) as s:
+        if seen := idem.replay(s):
+            return seen
         c = s.get(models.Claim, body.claim_id.strip().upper())
         if not c:
             raise HTTPException(404, "claim not found")
         if c.status not in REVIEWABLE:
             raise HTTPException(409, f"The copilot reviews claims in manual or senior review. {c.claim_id} is {c.status.replace('_', ' ').lower()}.")
-        busy = s.execute(select(models.AgentRun).where(models.AgentRun.claim_id == c.claim_id, models.AgentRun.status == "running")).scalars().first()
-        if busy and busy.id in _running:
-            return _run_dict(busy, s)
+        busy = _running_on(s, c.claim_id)
+        if busy:
+            _close_if_lost(s, busy)
+            if busy.status == "running":
+                return _run_dict(busy, s)
         ask = body.instruction.strip() or f"Review {c.claim_id} and tell me what to do."
         messages = [
             {"role": "system", "content": system_prompt()},
@@ -987,14 +1082,27 @@ def start_review(body: ReviewBody, user: Surveyor) -> dict:
             started_at=now_ist(),
             messages_json=messages,
         )
-        s.add(r)
+        try:
+            with s.begin_nested():
+                s.add(r)
+                s.flush()
+        except IntegrityError:  # another request started a review of this claim a moment ago: that one counts
+            s.commit()
+            other = _running_on(s, c.claim_id)
+            if other is None:
+                raise HTTPException(409, "Someone just started a review of this claim. Open it again in a moment.") from None
+            return _run_dict(other, s)
+        steps = _add_step(s, r.id, "start", summary=f"{surveyor}: {ask}")
+        _enqueue(s, r, REVIEW, steps)  # the run and its job are saved together, or neither is
+        answer = _run_dict(r, s)
+        idem.remember(s, answer, 202)
         s.commit()
-        run_id = r.id
-    _step(run_id, "start", summary=f"{surveyor}: {ask}")
-    _jsonl(run_id, {"kind": "start", "claim_id": body.claim_id, "surveyor": surveyor, "model": cfg["model"]})
-    _start_thread(run_id, cfg, messages, follow_up=False)
-    with Session(engine) as s:
-        return _run_dict(s.get_one(models.AgentRun, run_id), s)
+        _jsonl(r.id, {"kind": "start", "claim_id": c.claim_id, "surveyor": surveyor, "model": cfg["model"]})
+        return answer
+
+
+def _running_on(s: Session, claim_id: str) -> models.AgentRun | None:
+    return s.execute(select(models.AgentRun).where(models.AgentRun.claim_id == claim_id, models.AgentRun.status == "running")).scalars().first()
 
 
 @router.get("/runs")
@@ -1012,8 +1120,8 @@ def get_run(run_id: int, user: Staff) -> dict:
         r = s.get(models.AgentRun, run_id)
         if not r:
             raise HTTPException(404, "run not found")
-        if r.status == "running" and run_id not in _running:  # server restarted mid-run
-            r.status, r.error, r.finished_at = "error", "Interrupted (the backend restarted). Run the review again.", now_ist()
+        if r.status == "running":
+            _close_if_lost(s, r)
             s.commit()
         return _run_dict(r, s)
 
@@ -1033,15 +1141,20 @@ def ask(run_id: int, body: AskBody, user: Surveyor) -> dict:
         r = s.get(models.AgentRun, run_id)
         if not r:
             raise HTTPException(404, "run not found")
-        if run_id in _running:
+        _close_if_lost(s, r)
+        if r.status == "running":
             raise HTTPException(409, "The copilot is still working on this one.")
         messages = [*r.messages_json, {"role": "user", "content": f"Surveyor {surveyor} asks: {body.question.strip()}"}]
         r.status, r.error, r.messages_json = "running", None, messages
+        try:
+            with s.begin_nested():
+                s.flush()
+        except IntegrityError:
+            raise HTTPException(409, "The copilot is working on another review of this claim. Ask again when it is done.") from None
+        steps = _add_step(s, run_id, "human", surveyor, summary=body.question.strip())
+        _enqueue(s, r, FOLLOW_UP, steps)
         s.commit()
-    _step(run_id, "human", surveyor, summary=body.question.strip())
-    _start_thread(run_id, cfg, messages, follow_up=True)
-    with Session(engine) as s:
-        return _run_dict(s.get_one(models.AgentRun, run_id), s)
+        return _run_dict(r, s)
 
 
 DECISION_TO_STATUS = {
@@ -1053,10 +1166,11 @@ DECISION_TO_STATUS = {
 }
 
 
-def record_decision(run_id: int, claim_id: str, surveyor: str, status: str, amount: int | None, message: str) -> None:
+def record_decision(run_id: int, claim_id: str, surveyor: str, status: str, amount: int | None, message: str, session: Session | None = None) -> None:
     """Called by the ops status/note endpoints when a person acted on a copilot draft:
-    compares what they did with what the copilot proposed → accepted or edited."""
-    with Session(engine) as s:
+    compares what they did with what the copilot proposed → accepted or edited.
+    With a session: written in the caller's transaction, saved with the decision itself."""
+    with contextlib.nullcontext(session) if session else Session(engine) as s:
         r = s.get(models.AgentRun, run_id)
         if not r or r.claim_id != claim_id or not r.recommendation_json:
             return
@@ -1081,8 +1195,9 @@ def record_decision(run_id: int, claim_id: str, surveyor: str, status: str, amou
                 note=f"{used} (run {run_id})" + (f" | {'; '.join(changes)}" if changes else ""),
             )
         )
-        s.commit()
-    _step(run_id, "human", surveyor, summary=used + (": " + "; ".join(changes) if changes else ""))
+        _add_step(s, run_id, "human", surveyor, summary=used + (": " + "; ".join(changes) if changes else ""))
+        if session is None:
+            s.commit()
     _jsonl(run_id, {"kind": "outcome", "by": surveyor, "status": status, "changes": changes})
 
 

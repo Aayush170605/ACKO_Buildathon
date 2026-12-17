@@ -21,13 +21,26 @@ async function call(path, options = {}) {
   return r;
 }
 
-async function api(path, body) {
-  const r = await call(path, body === undefined ? {} : {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
+/** GET without a body, POST with one. opts.key: an Idempotency-Key (keyFor), so a retry is done once.
+    opts.version: the claim's version as this page saw it (If-Match). If someone changed the claim since,
+    the error says so and has .conflict set. */
+async function api(path, body, opts = {}) {
+  const headers = { "Content-Type": "application/json" };
+  if (opts.key) headers["Idempotency-Key"] = opts.key;
+  if (opts.version != null) headers["If-Match"] = String(opts.version);
+  const r = await call(path, body === undefined ? {} : { method: "POST", headers, body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : "That didn't work. Check what you entered.");
+  if (!r.ok) {
+    const e = new Error(typeof data.detail === "string" ? data.detail : "That didn't work. Check what you entered.");
+    e.conflict = data.error === "version_conflict";
+    throw e;
+  }
   return data;
+}
+
+/** An error under a form. A changed claim gets a button that loads the latest copy. */
+function showError(el, e) {
+  el.innerHTML = esc(e.message) + (e.conflict ? ` <button type="button" class="btn quiet s" onclick="reloadClaim()">Reload</button>` : "");
 }
 
 /** Replace what an element shows, only when it changed, and keep the keyboard focus on the same link. */
