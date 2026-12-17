@@ -1,32 +1,45 @@
 #!/usr/bin/env bash
-# Start ClaimDesk: backend (:8000), customer app (:3000), ops app (:3001).
-# Any old ClaimDesk server still holding one of those ports is stopped first, so you
-# never end up talking to stale code. Ctrl+C stops all three.
+# Starts ClaimDesk in Docker: database, API, customer app (:3000) and ops app (:3001).
+# The first run creates .env; later runs only add settings that are new. Existing lines are never changed.
+set -euo pipefail
 cd "$(dirname "$0")"
 
+docker info >/dev/null 2>&1 || { echo "Docker isn't running. Open Docker Desktop, wait until it's ready, then try again."; exit 1; }
+
+if [ ! -f .env ]; then
+  (umask 077; cp .env.example .env)
+  echo "Created .env from .env.example"
+fi
+[ -z "$(tail -c1 .env)" ] || echo >> .env  # make sure the last line is complete before adding to it
+while IFS= read -r line; do
+  grep -q "^${line%%=*}=" .env || { echo "$line" >> .env; echo "Added ${line%%=*} to .env"; }
+done < <(grep -E '^[A-Z_]+=' .env.example)
+if grep -q '^JWT_SECRET=$' .env; then
+  secret=$(openssl rand -hex 32)
+  sed -i.bak "s/^JWT_SECRET=$/JWT_SECRET=$secret/" .env && rm .env.bak
+  echo "Made a new JWT_SECRET"
+fi
+
+# a ClaimDesk server started without Docker would keep the ports busy
 for port in 8000 3000 3001; do
-  for pid in $(lsof -tiTCP:$port -sTCP:LISTEN 2>/dev/null); do
-    cmd=$(ps -o command= -p "$pid")
-    if [[ "$cmd" == *"backend.main"* || "$cmd" == *"server.js"* ]]; then
-      echo "Stopping old ClaimDesk server on :$port (pid $pid)"
-      kill "$pid"
-    else
-      echo "Port $port is used by another program: $cmd"; exit 1
-    fi
+  for pid in $(lsof -tiTCP:$port -sTCP:LISTEN 2>/dev/null || true); do
+    cmd=$(ps -o command= -p "$pid" || true)
+    case "$cmd" in
+      *backend.main*|*server.js*) echo "Stopping the old ClaimDesk server on :$port (pid $pid)"; kill "$pid" ;;
+      *[Dd]ocker*|"") ;;  # ours from last time; Compose replaces it
+      *) echo "Port $port is used by another program: $cmd"; exit 1 ;;
+    esac
   done
 done
-sleep 1
 
-./venv/bin/uvicorn backend.main:app --port 8000 &
-node customer-app/server.js &
-node ops-app/server.js &
-trap 'kill $(jobs -p) 2>/dev/null' EXIT INT TERM
+docker compose up --build --detach --wait
 
-sleep 2
 echo
 echo "  Customer app   http://localhost:3000"
 echo "  Ops app        http://localhost:3001"
-echo "  Live database  http://localhost:8000/database  (also /database on :3000 and :3001)"
+echo "  Live database  http://localhost:8000/database"
 echo "  API docs       http://localhost:8000/docs"
 echo
-wait
+echo "  Staff logins: aayush (ops lead, admin), aarushi (surveyor), avinash (view only). The password is SEED_USER_PASSWORD in .env."
+echo "  Stop:  docker compose down        (your claims are kept)"
+echo "  Logs:  docker compose logs -f api"

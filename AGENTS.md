@@ -7,9 +7,15 @@ Repo: https://github.com/Aayush170605/ACKO_Buildathon.git (user commits/pushes o
 ClaimDesk — car insurance claims, both sides:
 - **Customer app** (port 3000): stress-free claim filing + tracking, as a one-question-per-screen wizard: policy lookup (policy no. + vehicle reg) → claim type → date/description/quick checks → repair (upload the garage's quotation, or pick a garage) → documents → review & submit. **The customer never types repair prices** (12 Dec decision); the brief allows "or let the garage add them". Track: clear status timeline, what's needed from customer (upload quotation / send docs / NCB choice), what happens next, payout breakdown once priced.
 - **Ops app** (port 3001): claims queue with real filters/sorting; claim detail (policy, vehicle, docs, estimate, history); status change + notes; every change in an audit trail. Human-in-the-loop decisions only.
-- **Backend API + SQLite** (port 8000): all data flows through here. Both apps share one DB.
+- **Backend API + PostgreSQL** (port 8000): all data flows through here. Both apps share one DB.
 
 A claim filed at 3000 must appear in 3001's queue. No customer/ops toggle, no separate DBs.
+
+**16 Dec: this is now a Docker + PostgreSQL app with logins.** Read "Upgrade, phase 1" near the end first. The checkpoint notes of 12 Dec below are kept as history; where they mention SQLite, `claims.db`, the surveyor picker or `CLAIMDESK_DB`, the upgrade section wins.
+
+**17 Dec: customers have accounts.** Read "Customer accounts" near the end: email + password login, signup together with the first car's insurance, Add Vehicle Insurance, and a car page instead of typing a policy number. Where older notes describe the policy step, the policy lookup or demo dropdowns, that section wins.
+
+**17 Dec: the customer app, the ops app and `/database` have a new design.** Read "New design" near the end before changing a page. Where the notes of 12 Dec describe screens, that section wins.
 
 ## Our bet: radical payout transparency
 Most teams ship a generic claim form + a data table. Our differentiator: **show the payout before submit, and make every deduction explainable in plain words.** Everything below is core product, not polish.
@@ -22,16 +28,17 @@ Most teams ship a generic claim form + a data table. Our differentiator: **show 
 - **Honest NCB advisory**: "Claiming ₹4,200 would cost you ₹6,000 in no-claim bonus at renewal. Many people pay small repairs themselves. Want to continue?" (R6 → CUSTOMER_CONFIRMATION_PENDING). An insurer advising against claiming = opinionated product thinking judges remember.
 
 **Ops app — designed for the 200th claim of the day:**
-- Default view = **"Needs action"**, not "All claims". Tabs with counts (incl. "To price").
-- **Priority ranking P1–P6** (first match wins), shown on the page as "How we rank the queue" and as clickable lanes with counts: P1 Overdue (review > 48h) · P2 Due soon (breach within 12h) · P3 High stakes (senior review) · P4 Risk check (reject recommended or R5 fraud flag) · P5 Ready to decide (incl. quotations to price) · P6 Waiting on customer. Tie-break: least SLA left, then biggest payout. Logic in `ops-app/app.js` `priorityOf`. Also sort by SLA / payout / newest, filter by type, search.
-- "breaches in 6h" in red; red is used only for SLA.
-- **Price the quotation:** claim detail shows the uploaded file (image inline / PDF embedded), surveyor types the lines with a live payout preview → `POST /api/claims/{id}/estimate` → engine re-runs.
-- **Engine verdict on every queue row** (e.g. "R7 · ₹6,750 · network → fast track") so ops can skim without opening each claim.
-- Claim detail fits one screen. Flags as chips with tooltips explaining each. Audit trail as "Priya · 12:40 · Manual review → Approved · 'photos confirm damage'".
+- **Overview** opens first: how many claims need a decision, the next five, and "What comes first" with the count of each group. One button opens the most urgent claim.
+- **One list per kind of work** in the menu: Needs action, To price, Waiting on customer, Approved, Closed, All claims, each with its count. A row says whose car it is, the next step and why, the payout and the time left. Search, filters for kind and status, sorting.
+- **What comes first** (first group that fits wins, `rankOf` in `ops-app/app.js`): Overdue (review > 48h) · Due soon (less than 12h left) · High stakes (senior review) · Risk check (reject recommended, or filed early, late or twice) · Ready to decide (incl. quotations to price) · Waiting on customer. Tie-break: least time left, then biggest payout.
+- "Due in 6 h" and "Overdue by 9 h" are red. Red is used only for the review deadline.
+- **One page per claim:** tabs Claim / Copilot / History on the left, **one box with the next step on the right** (one or two main buttons, the rest under "Something else"). "Next claim" goes on to the next one in the list.
+- **Price the quotation** on its own page: the uploaded file beside the lines, the payout while typing, and what saving will do → `POST /api/claims/{id}/estimate` → the engine re-runs.
+- **The reason in words** on every claim ("CL-0115 on the same policy happened 1 day apart"); the rule itself is one click away ("The rule behind it").
 - **Written reason required for rejections** (matches B4: no auto rejections).
 
 ## Design system (ACKO-style palette — STRICT, use only these colours)
-- **UI style (12 Dec, UI rework):** interactive and friendly, still flat palette only. System font, 10–16px rounded corners, palette-tinted shadows, short step/fade transitions, selectable tiles and cards, toasts, a few functional emoji icons (claim types, repair options). Ops app uses large type (16px base, 16–17px rows, 26–30px headings) for reading claims all day
+- **UI style (17 Dec, new design):** professional and calm. System font, flat palette colours only, few boxes and shadows, one main button per page. Line icons from `shared/ui.js`, **no emojis**. Plain words for everything a person reads: no rule codes, status codes or flag names on the surface. Details are in "New design" near the end
 Source: user-provided ACKO brand codes (strict).
 - **Primary `#8E1EA2`** rgb(142,30,162) — headers, primary buttons, ops app accent
 - **Secondary `#C654C3`** rgb(198,84,195) — links, active states, highlights
@@ -41,14 +48,14 @@ Rules: flat colours only (no gradients), white text on primary/secondary, dark t
 
 ## Architecture
 ```
-customer-app (3000, Express static) ──┐
-                                      ├──► FastAPI backend (8000, uvicorn) ──► SQLite (claims.db)
-ops-app (3001, Express static) ───────┘
+browser ──► web (nginx, 3000 customer + 3001 ops) ──► api (FastAPI, gunicorn, 8000) ──► postgres 16 (5433 on this machine)
+            serves the pages, forwards /api and /database        migrate runs first: alembic upgrade head + seed
+Without Docker the two server.js files do nginx's job.
 ```
 
 ## Tech stack (decided)
 - Backend: Python (venv), FastAPI + Uvicorn, port 8000
-- DB: SQLite via SQLAlchemy, seeded from `data/seed_claims.json`
+- DB: PostgreSQL 16 via SQLAlchemy + psycopg 3, tables through Alembic, seeded from `data/seed_claims.json`. The old `claims.db` is only an archive on the author's machine
 - Frontends: plain HTML/CSS/vanilla JS (no framework), each served by a tiny Node Express server on 3000 and 3001
 - Rules engine (Level 2): plain Python only, never an LLM
 - LLM (Level 3 only): Groq OpenAI-compatible API (`openai/gpt-oss-120b`); key in `.env` (never in code)
@@ -57,20 +64,23 @@ ops-app (3001, Express static) ───────┘
 ```
 backend/          FastAPI app (main.py, models, routes, rules engine)
   data/           policies.json, garages.json, seed_claims.json, practice_*.json (kit)
-                  garage_contacts.json, demo_claims.json, ops_synthetic_claims.json (ours)
+                  garage_contacts.json, customers.json, demo_claims.json, ops_synthetic_claims.json (ours)
+shared/           theme.css, ui.js (both apps), desk.css, desk.js (ops app + /database), logo.svg
 customer-app/     static HTML/CSS/JS + server.js (Express, :3000)
-ops-app/          static HTML/CSS/JS + server.js (Express, :3001)
-Python_CheckingScript.py  judges' scorer (provided kit)   Demo_CheckingScript.py  ours (40 checks)
-backend/agent.py  Level 3B copilot   ops-app/copilot.js  its UI   docs/screenshots/  README images   .env.example
+ops-app/          static HTML/CSS/JS + server.js (Express, :3001): app.js lists, claim.js claim page + pricing, copilot.js, admin.js people and access
+Python_CheckingScript.py  judges' scorer (provided kit)   Demo_CheckingScript.py  ours (51 checks, 53 with a Groq key)
+backend/accounts.py  customer signup, cars   backend/agent.py  Level 3B copilot   ops-app/copilot.js  its UI   docs/screenshots/  README images   .env.example
 AGENTS.md  README.md  PRODUCT_NOTE.md  DECISION_LOG.md
-venv/  claims.db (gitignored)
+backend/migrations/  Alembic   tests/  pytest   docker/  nginx + database set-up   docker-compose.yml   docs/rbac.md  roles
+venv/  claims.db  .env (gitignored)
 ```
 
 ## Data kit files (PROVIDED ✅ — currently in `data/`; move to `backend/data/` in CP1)
 - `policies.json` — 12 motor policies (car, IDV, dates, zero-dep, NCB) → policies table
 - `garages.json` — garages + network flag → garages table, cashless logic
 - `seed_claims.json` — 13 claims in various states → DB seed; `/api/admin/reset` restores exactly this
-- `demo_claims.json` (ours) — 4 synthetic claims for the customer app's "pick a sample customer" dropdowns: CL-0901 Arjun/MP-1001 fast-track approved · CL-0902 Neha/MP-1006 NCB advisory · CL-0903 Divya/MP-1012 docs pending · CL-0904 Imran/MP-1003 manual review
+- `customers.json` (ours, 17 Dec) — the customer account behind each policy holder: CU-0001 Arjun … CU-0012 Divya, email `<first name>@gmail.com`, password `SEED_USER_PASSWORD`, each with its policy numbers → customers table + `policies.customer_id`. Seeded on start and on every reset
+- `demo_claims.json` (ours) — 4 synthetic claims (they once filled the customer app's sample dropdowns, removed 17 Dec): CL-0901 Arjun/MP-1001 fast-track approved · CL-0902 Neha/MP-1006 NCB advisory · CL-0903 Divya/MP-1012 docs pending · CL-0904 Imran/MP-1003 manual review
 - `ops_synthetic_claims.json` (ours) — 8 synthetic pending claims for the ops queue (CL-0905–0912): R1 policy inactive, R4 theft + total-loss, R5 early / duplicate+late, R3 docs, R6 NCB, R8 zero-dep exhausted; mix of breached / due-soon SLAs
 - **Synthetic data rule:** both files were inserted into claims.db by hand ONCE (12 Dec 2026, `seed.insert_synthetic_once`). Nothing re-creates them: not server start, not reset, no endpoint. `POST /api/admin/reset` restores the 13 data-kit claims exactly and removes them for good.
 - **Live DB state (12 Dec, after the Level 2 review):** 20 claims = 13 data-kit seed claims + PC-1…PC-7 left by a practice-checker run against :8000. That run's resets removed the synthetic claims; per the rule above they were not re-inserted
@@ -98,8 +108,7 @@ venv/  claims.db (gitignored)
 - Timestamps: IST, no timezone suffix. JSON in/out.
 
 Additional endpoints (ours): list claims, claim detail, policy lookup, garages, status update + note (with audit trail), timeline, outbox view, **payout preview** (live breakdown for the customer form).
-- `GET /api/policies?policy_no=&reg_no=` — lookup; reg compared ignoring case, spaces and dashes
-- `GET /api/demo-claims` — the 4 demo claims for the "pick a sample customer" dropdowns (`in_db` false after a reset)
+- `POST /api/auth/signup`, `GET|POST /api/my/policies`, `GET /api/demo-customers` (dev): customer accounts, see "Customer accounts". The public policy lookup and `/api/demo-claims` were removed on 17 Dec
 - `POST /api/claims/{id}/customer-decision` `{"decision":"proceed"|"withdraw"}` — customer answers the NCB advisory: proceed → triage continues at R7/R8 (`rules.after_customer_ok`: fast track if payout ≤ ₹25,000 at a network garage, else manual review), withdraw → WITHDRAWN; logged in the audit trail
 - `GET /api/notifications?claim_id=` — outbox view (B4), newest first; shown in the ops claim detail
 - `GET /api/garages` adds `area, address, phone, hours` from `backend/data/garage_contacts.json` (ours; `garages.json` untouched)
@@ -107,6 +116,8 @@ Additional endpoints (ours): list claims, claim detail, policy lookup, garages, 
 - `POST /api/claims/{id}/documents` `{documents}` and `POST /api/claims/{id}/quotation` — customer sends missing items; if a DOCS_PENDING claim is now complete, `routes.recheck()` re-runs the engine
 - `POST /api/claims/{id}/estimate` `{surveyor, estimate, comment}` — car surveyors price the quotation; first pricing re-runs the engine while the claim is NEW/MANUAL_REVIEW/DOCS_PENDING; 409 once decided
 - `GET /api/attachments/{id}` — the uploaded file, inline
+- `GET /api/events?limit=` — latest changes on all claims, for the ops Activity page (staff)
+- `GET /api/claims` gives staff `payout_inr` (today's payout, worked out by the calculator); `POST /api/payout-preview` takes an optional `claim_id`, so an approved claim isn't counted against its own zero-dep limit; `GET /api/auth/me` says whether to show the link to `/database` (`database_page`)
 - Engine entry point: `routes.run_engine()` (B1 docs → payout → B2 flags → B3 triage + side effects + quotation hold + B4 notifications), used by create and `recheck()`; siblings for DUPLICATE exclude the claim itself
 
 Startup: empty DB (fresh clone) → seeded from the data kit only (no synthetic claims). Existing data is never wiped except by reset.
@@ -184,7 +195,7 @@ Startup: empty DB (fresh clone) → seeded from the data kit only (no synthetic 
   - **Draft:** decision APPROVE | REJECT | REQUEST_DOCUMENTS | ESCALATE_SENIOR | NEED_HUMAN_JUDGEMENT, amount (approve only), confidence, summary, reasons [{point, clause, evidence=tool}], risks, open_questions, documents_to_request, customer_message
   - **Guardrails** (`agent.guardrails`, server-side): amount = calculator, ≤ IDV, priced before approve, clause ids exist, evidence tools were actually called, claim + payout looked at, rejection has a policy basis, no rule codes in the customer message
   - **Log:** tables `agent_runs`, `agent_steps` (kept on reset: `seed.KEEP_ON_RESET`), `logs/copilot.jsonl` (gitignored), claim audit trail notes by actor `copilot`
-  - **Human in the loop:** "Use this draft" fills the decision form (action, comment, amount, editable customer message); `/status` and `/note` accept `customer_message` + `copilot_run_id` → outcome accepted/edited recorded by `agent.record_decision`; Discard → `/api/agent/runs/{id}/outcome`. Message amount must match the approved amount (UI check). Trisha → 403; only MANUAL_REVIEW/SENIOR_REVIEW claims (409 otherwise); 503 without key
+  - **Human in the loop:** "Use this draft" fills the decision form (action, comment, amount, editable customer message); `/status` and `/note` accept `customer_message` + `copilot_run_id` → outcome accepted/edited recorded by `agent.record_decision`; Discard → `/api/agent/runs/{id}/outcome`. Message amount must match the approved amount (UI check). a viewer (Avinash) → 403; only MANUAL_REVIEW/SENIOR_REVIEW claims (409 otherwise); 503 without key
   - **API:** `POST /api/agent/review`, `GET /api/agent/runs[?claim_id]`, `GET /api/agent/runs/{id}`, `POST /api/agent/runs/{id}/ask`, `POST /api/agent/runs/{id}/outcome`, `GET /api/agent/config|prompt|rules`
   - **Ops UI:** copilot box at the top of claim detail (live trace with clickable raw results, verdict, clause chips with rule text, server checks, editable draft, follow-up questions), "✨ Copilot log" page (stats, every run, full trace, the prompt & tools)
   - **Verified 12 Dec** with a scripted OpenAI-compatible stand-in (no real Groq call yet): good draft 8/8 checks; bad draft caught (amount, IDV, fake clause, R-code in message); stall → error; provider down → error; draft → outbox + outcome; Python checker 7/7, Demo checker 40/40 (Part 4 = copilot)
@@ -200,21 +211,56 @@ Startup: empty DB (fresh clone) → seeded from the data kit only (no synthetic 
 - Never squash/rebase/force-push; repo must stay public.
 
 ## Live database page (`/database`)
-- `http://localhost:8000/database` (also proxied at `:3000/database` and `:3001/database`) — `backend/db_admin.py` + `backend/static/database.html`
-- Browse every table, double-click a cell to edit, add/delete rows (deleting a claim also deletes its events), run any SQL, auto-refresh every 3s with changed rows highlighted
-- **Data folder check**: compares `backend/data/policies.json`, `garages.json`, `seed_claims.json` with the DB row by row and lists anything missing/changed — proof the apps run on the real data kit
-- API behind it: `GET /api/db/tables`, `GET /api/db/table/{t}?q=`, `POST /api/db/table/{t}/update|insert|delete` (`{pk, values}`), `POST /api/db/sql` (`{sql}`), `GET /api/db/data-check`. Table/column names are checked against the live schema; values are bound parameters
-- No auth: local demo tool only
+- `http://localhost:8000/database` (also at `:3000/database` and `:3001/database`): `backend/db_admin.py` + `backend/static/database.html`
+- Only when `APP_ENV=dev`, and only for the ops lead (`aayush`). Anywhere else it answers 404. Password hashes are never shown, not in the tables and not through the SQL box
+- Addresses: `#table/claims`, `#row/claims/CL-0115`, `#add/garages`, `#sql`, `#check`, so Back works and a row can be linked
+- The menu lists every table with its row count. Search looks in every column, a click on a column name sorts, **Live updates** refreshes every 3 s and lights up what changed
+- **Click a row to open it in a panel** on the right: one field per column, Save only when something changed, Delete asks first and says what goes with it. Deleting a claim also deletes its history, messages and files
+- "Run SQL" takes one statement (⌘/Ctrl + Enter) and has four examples
+- **Demo data check**: compares `backend/data/policies.json`, `garages.json`, `seed_claims.json` with the DB row by row and lists anything missing or changed
+- API behind it: `GET /api/db/tables`, `GET /api/db/table/{t}?q=&sort=&desc=&brief=`, `GET /api/db/table/{t}/row?key=`, `POST /api/db/table/{t}/update|insert|delete` (`{pk, values}`), `POST /api/db/sql` (`{sql}`), `GET /api/db/data-check`
 
-## Connection notes
-- DB file is always the repo-root `claims.db` (absolute path in `models.py`), whatever folder uvicorn runs from; `CLAIMDESK_DB` env overrides it (testing). `GET /api/health` reports the live DB file + counts
-- Both apps show a dark "not connected to the backend" banner when `/api/health` fails (re-checks every 5s)
-- 12 Dec issue: policy lookup failed because the :8000 backend wasn't running and :3000/:3001 were old processes without the `/api` proxy. The data itself was fine. `./start.sh` replaces stale ClaimDesk servers on those ports, then starts all three
+## New design (17 Dec 2026)
+One look for the customer app, the ops app and `/database`. Asked for because the old pages looked bland and the ops page was overwhelming.
+- **Shared files (`shared/`):** `theme.css` holds every colour, size, button, field, dialog and message; `ui.js` the icons, formatting, the question window (`ask`), short messages (`toast`) and the "not connected" banner. `desk.css` and `desk.js` are the frame of the ops app and the database page: purple menu, login window, API calls, sessions. A change there reaches every page. Without Docker the two `server.js` files serve `/shared`; in Docker the web image has a copy of it and the API serves it for `/database` (dev only)
+- **No new colour, font or library.** Only the palette above and the system font. Nothing is loaded from the internet
+- **Customer app:** start page with the form, an example payout on a drawn car (each line can be opened) and how it works; a six-step wizard with "Your claim" beside it; tracking with one card per claim: what we need from you, the four stages, the payout with a reason on every line, **who gets the money** ("We pay the garage" when it is cashless, "We pay you back" elsewhere, `paysWhom`) and **the customer's part of the garage's bill** (wear + ₹1,000, `leftToPay` in `customer-app/app.js`)
+- **Ops app:** Overview, the lists, the claim page, pricing, Activity, Copilot log, Admin (ops lead only). Every page has its own address (`#claims/needs`, `#claim/CL-0115`, `#claim/CL-0117/price`, `#activity`, `#copilot`, `#admin`; `/admin` redirects there), so Back, reload and a second tab work. Never put a second set of decision buttons on the claim page: the box on the right is the only place to decide
+- **Words:** say what happened and what to do next. Status and flag names are translated in `STATUS`, `FLAGS` and `DECISIONS`; reasons come from the rules in plain sentences (`rules.py`, `why`). Keep the engine's reason behind "The rule behind it"
+- **Every screen works from 320 px to 1,600 px**, with the keyboard, with a visible focus, and without motion when the system asks for that. On touch screens buttons and links are at least 44 px high (`pointer: coarse` in `theme.css`; only the cells of the database grid are denser). Fields use 16 px text
+- **Copilot texts:** the payout tool returns `customer_pays_inr` (garage total − payout). Before 17 Dec the instructions said a cashless customer pays only the ₹1,000, which is wrong without zero-dep. The instructions carry today's date and name no real claim ids, because the model once priced the example instead of the claim
+- **Screenshots** in `docs/screenshots/` (01–19) were taken on 17 Dec from a test stack; 12–15 show real Groq reviews. Retake them when a page changes
 
-## Run (target: 3 commands)
-`./start.sh` starts everything (Ctrl+C stops all). Or separately:
+## Upgrade, phase 1 (16 Dec 2026)
+- **Settings** (`backend/settings.py`): the only place that reads the environment. A real variable beats `.env`, an empty value means the default, no `APP_ENV` means `prod`. The API refuses to start without a `JWT_SECRET` of 32+ characters, or with `AUTH_ENFORCE=false` outside dev/test
+- **Database:** every table change is an Alembic migration (`backend/migrations/versions/`); never `create_all()`. Claim numbers come from the sequence `claim_id_seq`, so claims filed at the same moment can't collide. Two posts of the same `claim_id` take turns (advisory lock)
+- **Reset** (`seed.reset()`): one transaction, so a reset that fails changes nothing. It names its tables (`RESET_TABLES`) and never uses CASCADE: logins and the copilot log stay. It gives up after 10 s (503) when another transaction is in the way
+- **Logins** (`backend/auth.py`, 17 Dec): `aayush` = ops_lead (the admin, car insurance), `aarushi` = surveyor (car insurance), `avinash` = viewer (life insurance, may only look); password `SEED_USER_PASSWORD` (`123` in dev; 8+ characters required outside dev and test), stored as an argon2 hash. Migration 0003 removed the logins of 16 Dec (priya, vaibhav, trisha). More logins, roles, passwords: the **Admin page** (`localhost:3001/admin`, `ops-app/admin.js`, API `backend/admin_users.py` = `/api/admin/users*`, ops lead only) or `python -m backend.users`; both use the rules in `backend/users.py` (never leave no active ops lead; on the page nobody can switch off, demote or remove themselves). Every change is written to the table `user_events` (kept on reset) and shown under "Recent changes" (`docs/users.md`). Never add a login in a migration with a password in it. Customers log in with email + password (see "Customer accounts"). Tokens: HS256, 30 minutes, memory or sessionStorage only, never in a URL. The role is read from the database on each call, not from the token
+- **Roles:** the type of an endpoint's `user` parameter (`AnyUser`, `Customer`, `Filer`, `Staff`, `Surveyor`, `OpsLead`, or the markers `Public`, `DevOnly`) is its rule. `docs/rbac.md` lists them all and `tests/test_rbac.py` fails when an endpoint is missing there or differs. **A new endpoint needs a rule and a row in that table**
+- **Customer view** (`routes.customer_view`): no `engine_reason`, no fraud flags, REJECT_RECOMMENDED shown as MANUAL_REVIEW, no SLA alerts or copilot notes. Another customer's data is 404. Only the ops lead may send `claim_id` or `reported_at`
+- **Names** in the audit trail come from the login. A `surveyor` field in a body is optional and must match it
+- **Front ends:** a login window opens over the ops page or `/database` when a session ends, so half-typed prices, comments and fields stay. Quotation files are fetched with the token and shown from a blob URL. The wizard goes back to step 1 and then returns to where the customer was
+- Both apps show a "not connected to the backend" banner while `/api/health` fails (checked every 5 s); `/api/health` also names the database in use
+- **Docker:** `docker-compose.yml` = postgres, migrate (runs once), api, web, plus `practice-api` (profile `test`, :8011, login off, own database) for the kit's checker. Ports are on 127.0.0.1 only (`WEB_BIND` opens the two apps to the network). Images get files from an allow list (`.dockerignore`), so `.env` can't end up in one
+- **One API process** (`WEB_CONCURRENCY=1`) until the copilot runs on a job queue: a run lives in the memory of the process that started it. The hourly SLA job is off in Docker until then; `POST /api/admin/run-sla` works
+- **Tests:** `./venv/bin/pytest --cov=backend` → 690 tests, 98% coverage (17 Dec, with customer accounts), on the database `claimdesk_test`. Warnings count as failures. The copilot tests use a scripted model; nothing calls Groq. CI (`.github/workflows/ci.yml`): ruff, mypy, pytest with at least 95% coverage, both Docker builds
+- **Checkers:** `Demo_CheckingScript.py http://localhost:8000` → 51/51, 53/53 with a Groq key. `Python_CheckingScript.py http://localhost:8011` → 7/7
+- Next phases: job queue + worker, idempotency keys, edit conflicts, real email, copilot evaluation, metrics
+
+## Run
 ```
-./venv/bin/uvicorn backend.main:app --port 8000
-node customer-app/server.js   # :3000
-node ops-app/server.js        # :3001
+./start.sh              # everything in Docker; also creates or completes .env. Run it again after changing code
+docker compose down     # stop, data is kept
+docker compose logs -f api
 ```
+Without Docker: see "Run it without Docker" in README.md.
+
+## Customer accounts (17 Dec 2026)
+Asked for because finding a policy by number + registration every time was poor. One customer, many cars, every claim leads back to one person.
+- **Tables** (migration 0005): `customers` (`customer_id` like `CU-0013` from `customer_id_seq`, `name`, `email` unique and lower case = the login, `password_hash` argon2, `phone` optional, `created_at`). `policies.customer_id` points at it (nullable only so the set-up step can fill older databases). Policies a customer adds get `MP-1013`… from `policy_no_seq`. Claims still point at a policy
+- **Seed and reset:** `seed.seed()` creates the customers of `customers.json` before the policies and links them; one argon2 hash per run serves all of them (`_hash_once`). `RESET_TABLES` includes `customers`, so a reset removes signups and puts the 12 back; numbering restarts after the highest CU-/MP-/CL- number (`_restart_numbers`). `python -m backend.seed` on an older database adds missing customers and links policies without an owner (`seed_customers`)
+- **API** (`backend/accounts.py`): `POST /api/auth/signup` = account + first car in one transaction (no account without a car; `409` for a known email or a car already insured for those dates); `POST /api/auth/customer` = `{email, password}`; `GET /api/my/policies` = account + cars with claim counts; `POST /api/my/policies` = Add Vehicle Insurance; `GET /api/demo-customers` = sample logins with the demo password, dev only. Car checks: make/model, registration like `MH-12-AB-1234` (stored with dashes, compared without), dates, IDV ₹50,000–₹1,00,00,000, premium, NCB slab 0/20/25/35/45/50, zero-dep only up to 5 years, end date = start + 1 year − 1 day
+- **Tokens:** a customer token's `sub` is the customer id; `auth.read_token` reads the customer and their policy numbers from the database on every call (`Principal.policies`), so an added car counts at once. Ownership checks use `policy_no in user.policies`
+- **Staff** get `customer` (id, name, email, phone) on `GET /api/claims/{id}` and see it on the ops claim page ("Customer"). Not given to the copilot
+- **Customer app:** start page → Log in / Create an account. `#login` (dev: sample customers), `#signup` → `#signup/car`, `#cars` (Your cars, Add Vehicle Insurance), `#car/MP-1004` (cover, claims, File a claim), `#file/MP-1004/<step>` (five steps, no policy step), `#add-car`. The token sits in sessionStorage (`claimdesk_customer_token`), so a reload keeps the session in that tab; a session that ends sends the customer to log in and back to the same page with what they typed. The forms post (never GET), so a password can't end up in an address. A date outside the car's cover gets a plain note before sending
+- **Not yet:** checking the email address, "forgot password", checking a new policy against an insurer's records. The seeded `@gmail.com` addresses are made up; real email later (CP-20) must only go to `@example.test`

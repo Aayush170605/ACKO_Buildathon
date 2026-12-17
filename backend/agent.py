@@ -17,51 +17,47 @@ Safety, by construction:
 LLM: any OpenAI-compatible chat-completions API with tool calling. Configured in .env
 (Groq, OpenAI-compatible API). Standard library only.
 """
+
 import json
-import os
 import re
+import ssl
 import threading
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
+from collections.abc import Callable
+from datetime import date
+from typing import Any
 
+import certifi
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import models, rules
+from .auth import Staff, Surveyor, acting_name
 from .models import engine
+from .settings import ROOT, settings
+
+# certifi's list, because Python from python.org comes to a Mac without any certificates
+TLS = ssl.create_default_context(cafile=certifi.where())
 
 router = APIRouter(prefix="/api/agent")
-ROOT = Path(__file__).resolve().parent.parent
 REVIEWABLE = {"MANUAL_REVIEW", "SENIOR_REVIEW"}
 
 
 # ---------------------------------------------------------------- config (.env)
 
-def _load_env() -> None:
-    """Tiny .env reader (KEY=value lines). Real environment variables win."""
-    f = ROOT / ".env"
-    if not f.exists():
-        return
-    for line in f.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
-
 
 def config() -> dict:
-    _load_env()
-    cfg = {"provider": "groq",
-           "base_url": os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
-           "api_key": os.environ.get("GROQ_API_KEY", ""),
-           "model": os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")}
-    cfg["max_steps"] = int(os.environ.get("COPILOT_MAX_STEPS", "12"))
-    return cfg
+    return {
+        "provider": "groq",
+        "base_url": settings.groq_base_url,
+        "api_key": settings.groq_api_key,
+        "model": settings.groq_model,
+        "max_steps": settings.copilot_max_steps,
+    }
 
 
 # ---------------------------------------------------------------- rulebook (clause references)
@@ -100,7 +96,7 @@ RULEBOOK = {
 
 # ---------------------------------------------------------------- system prompt
 
-SYSTEM_PROMPT = """You are ClaimDesk Copilot, a claims reviewer assistant for the SureDrive motor-insurance ops team (India). Today is 12 Dec 2026.
+SYSTEM_PROMPT = """You are ClaimDesk Copilot, a claims reviewer assistant for the SureDrive motor-insurance ops team (India). Today is <today>.
 A human surveyor asked you to review ONE car insurance claim that is in MANUAL_REVIEW or SENIOR_REVIEW. Your job: investigate it with your tools, recommend what the surveyor should do, explain why with clause references, and draft the message to the customer. The surveyor decides — you only recommend.
 
 HOW TO WORK
@@ -135,13 +131,14 @@ CUSTOMER MESSAGE (draft, the surveyor edits it)
 - Never promise money before a human approves; write it as the decision the surveyor is confirming.
 - Theft has no garage: never mention a garage or cashless for theft; theft pays IDV − ₹1,000 to the customer after a senior signs off.
 - Confidence "high" only when nothing is left for the human to check. Theft, total loss and high value (R4) always need a senior's sign-off: say so.
-- Never invent timelines, bank transfers or payment methods. Network garage (check_rules / get_garage) → cashless: we pay the garage and the customer pays only the ₹1,000 deductible. Non-network garage → the customer pays the garage and we reimburse the approved amount.
+- Never invent timelines, bank transfers or payment methods. Network garage (check_rules / get_garage) → cashless: we pay the garage the payable_inr, and the customer pays the garage the rest, customer_pays_inr from calculate_payout (wear on the parts plus the ₹1,000 deductible). Non-network garage → the customer pays the whole bill and we pay back the payable_inr. Never say the customer pays only the deductible unless customer_pays_inr is 1000.
 
 FOLLOW-UP QUESTIONS
 After your recommendation the surveyor may ask follow-ups. Answer briefly (under 120 words) using tools if you need new facts. If the answer changes your recommendation, call submit_recommendation again."""
 
 
 # ---------------------------------------------------------------- tools (read-only)
+
 
 def _claim(s, claim_id: str) -> models.Claim:
     c = s.get(models.Claim, (claim_id or "").strip().upper())
@@ -156,26 +153,37 @@ class ToolError(Exception):
 
 def t_get_claim(s, claim_id: str) -> dict:
     c = _claim(s, claim_id)
-    est = json.loads(c.estimate_json)
-    docs = json.loads(c.documents_json)
+    est = c.estimate_json
+    docs = c.documents_json
     atts = s.execute(select(models.Attachment).where(models.Attachment.claim_id == c.claim_id)).scalars().all()
     holder = s.get(models.Policy, c.policy_no)
     return {
-        "claim_id": c.claim_id, "policy_no": c.policy_no, "customer_first_name": holder.holder_first_name if holder else None,
+        "claim_id": c.claim_id,
+        "policy_no": c.policy_no,
+        "customer_first_name": holder.holder_first_name if holder else None,
         "claim_type": c.claim_type,
-        "incident_date": c.incident_date, "reported_at": c.reported_at,
+        "incident_date": c.incident_date,
+        "reported_at": c.reported_at,
         "days_from_incident_to_report": rules.days_between(c.incident_date, c.reported_at[:10]),
-        "garage_id": c.garage_id, "description_from_customer": c.description,
-        "declarations": json.loads(c.declarations_json),
-        "documents_submitted": docs, "documents_missing": rules.missing_documents(c.claim_type, docs),
-        "estimate_lines": est, "gross_estimate_inr": sum(l.get("amount_inr", 0) for l in est),
+        "garage_id": c.garage_id,
+        "description_from_customer": c.description,
+        "declarations": c.declarations_json,
+        "documents_submitted": docs,
+        "documents_missing": rules.missing_documents(c.claim_type, docs),
+        "estimate_lines": est,
+        "gross_estimate_inr": sum(x.get("amount_inr", 0) for x in est),
         "priced": bool(est) or c.claim_type == "theft",
-        "status": c.status, "status_updated_at": c.status_updated_at,
-        "flags": json.loads(c.flags_json), "engine_reason": c.engine_reason,
+        "status": c.status,
+        "status_updated_at": c.status_updated_at,
+        "flags": c.flags_json,
+        "engine_reason": c.engine_reason,
         "approved_amount_inr": c.approved_amount_inr,
         "uploaded_files": [{"kind": a.kind, "filename": a.filename, "type": a.content_type, "garage_on_quotation": a.issuer} for a in atts],
-        "history": [{"at": e.at, "by": e.actor, "action": e.action, "from": e.from_status, "to": e.to_status, "note": e.note}
-                    for e in c.events if e.actor != "copilot"],
+        "history": [
+            {"at": e.at, "by": e.actor, "action": e.action, "from": e.from_status, "to": e.to_status, "note": e.note}
+            for e in c.events
+            if e.actor != "copilot"
+        ],
     }
 
 
@@ -184,10 +192,15 @@ def t_get_policy(s, policy_no: str) -> dict:
     if not p:
         raise ToolError(f"No policy {policy_no!r}.")
     return {
-        "policy_no": p.policy_no, "holder_first_name": p.holder_first_name, "city": p.city,
+        "policy_no": p.policy_no,
+        "holder_first_name": p.holder_first_name,
+        "city": p.city,
         "vehicle": {"make_model": p.make_model, "reg_no": p.reg_no, "first_registration_date": p.first_registration_date},
-        "idv_inr": p.idv_inr, "start_date": p.start_date, "end_date": p.end_date,
-        "zero_dep_addon": p.zero_dep_addon, "ncb_percent": p.ncb_percent,
+        "idv_inr": p.idv_inr,
+        "start_date": p.start_date,
+        "end_date": p.end_date,
+        "zero_dep_addon": p.zero_dep_addon,
+        "ncb_percent": p.ncb_percent,
         "base_od_premium_inr": p.base_od_premium_inr,
         "ncb_at_stake_inr": rules.ncb_at_stake({"ncb_percent": p.ncb_percent, "base_od_premium_inr": p.base_od_premium_inr}),
     }
@@ -195,66 +208,109 @@ def t_get_policy(s, policy_no: str) -> dict:
 
 def t_get_policy_claims(s, policy_no: str) -> dict:
     from .routes import approved_count_this_year
+
     p = s.get(models.Policy, (policy_no or "").strip().upper())
     if not p:
         raise ToolError(f"No policy {policy_no!r}.")
-    cs = s.execute(select(models.Claim).where(models.Claim.policy_no == p.policy_no)).scalars().all()
+    cs = s.execute(select(models.Claim).where(models.Claim.policy_no == p.policy_no).order_by(models.Claim.claim_id)).scalars().all()
     return {
-        "policy_no": p.policy_no, "policy_year": f"{p.start_date} to {p.end_date}",
+        "policy_no": p.policy_no,
+        "policy_year": f"{p.start_date} to {p.end_date}",
         "approved_claims_this_policy_year": approved_count_this_year(s, p),
-        "claims": [{"claim_id": c.claim_id, "claim_type": c.claim_type, "incident_date": c.incident_date,
-                    "reported_at": c.reported_at, "status": c.status, "approved_amount_inr": c.approved_amount_inr,
-                    "estimate_items": [l.get("item") for l in json.loads(c.estimate_json)],
-                    "description": c.description[:160]} for c in sorted(cs, key=lambda x: x.incident_date)],
+        "claims": [
+            {
+                "claim_id": c.claim_id,
+                "claim_type": c.claim_type,
+                "incident_date": c.incident_date,
+                "reported_at": c.reported_at,
+                "status": c.status,
+                "approved_amount_inr": c.approved_amount_inr,
+                "estimate_items": [x.get("item") for x in c.estimate_json],
+                "description": c.description[:160],
+            }
+            for c in sorted(cs, key=lambda x: x.incident_date)
+        ],
     }
 
 
 def t_calculate_payout(s, claim_id: str) -> dict:
     from .routes import payout_for
+
     c = _claim(s, claim_id)
     p = s.get(models.Policy, c.policy_no)
-    est = json.loads(c.estimate_json)
-    r, approved_n = payout_for(s, p, c.claim_type, c.incident_date, est)
+    est = c.estimate_json
+    r, approved_n = payout_for(s, p, c.claim_type, c.incident_date, est, c)
     out = {
-        "claim_id": c.claim_id, "lines": [vars(l) for l in r.lines], "gross_inr": r.gross_inr,
-        "deductible_inr": r.deductible, "payable_inr": r.payable_inr, "idv_inr": r.idv_inr,
-        "capped_at_idv": r.capped, "zero_dep_applied": r.zero_dep_applied,
+        "claim_id": c.claim_id,
+        "lines": [vars(x) for x in r.lines],
+        "gross_inr": r.gross_inr,
+        "deductible_inr": r.deductible,
+        "payable_inr": r.payable_inr,
+        "idv_inr": r.idv_inr,
+        "capped_at_idv": r.capped,
+        "zero_dep_applied": r.zero_dep_applied,
         "approved_claims_this_policy_year": approved_n,
         "car_age_months": rules.months_between(p.first_registration_date, c.incident_date),
         "summary": r.why_summary,
     }
     if c.claim_type != "theft" and not est:
         out["warning"] = "No estimate lines yet (garage quotation not priced). Payable is not known — do not recommend an amount."
+    elif c.claim_type != "theft":
+        out["customer_pays_inr"] = r.gross_inr - r.payable_inr  # the rest of the garage's bill: wear plus the deductible
     return out
 
 
 def rule_trace(s, c: models.Claim) -> dict:
     """R1–R8 evaluated one by one on the claim as it is now (the same functions the engine uses)."""
     from .routes import payout_for
+
     p = s.get(models.Policy, c.policy_no)
-    pol = {"start_date": p.start_date, "end_date": p.end_date, "idv_inr": p.idv_inr, "ncb_percent": p.ncb_percent,
-           "base_od_premium_inr": p.base_od_premium_inr, "zero_dep_addon": p.zero_dep_addon}
-    est = json.loads(c.estimate_json)
-    docs = json.loads(c.documents_json)
-    r, approved_n = payout_for(s, p, c.claim_type, c.incident_date, est)
-    sib = [{"incident_date": o.incident_date, "status": o.status} for o in
-           s.execute(select(models.Claim).where(models.Claim.policy_no == c.policy_no, models.Claim.claim_id != c.claim_id)).scalars()]
-    flags = rules.compute_flags(pol, {"claim_type": c.claim_type, "incident_date": c.incident_date, "reported_at": c.reported_at},
-                                sib, r.payable_inr, r.gross_inr, approved_n)
+    pol = {
+        "start_date": p.start_date,
+        "end_date": p.end_date,
+        "idv_inr": p.idv_inr,
+        "ncb_percent": p.ncb_percent,
+        "base_od_premium_inr": p.base_od_premium_inr,
+        "zero_dep_addon": p.zero_dep_addon,
+    }
+    est = c.estimate_json
+    docs = c.documents_json
+    r, approved_n = payout_for(s, p, c.claim_type, c.incident_date, est, c)
+    sib = [
+        {"incident_date": o.incident_date, "status": o.status}
+        for o in s.execute(select(models.Claim).where(models.Claim.policy_no == c.policy_no, models.Claim.claim_id != c.claim_id)).scalars()
+    ]
+    flags = rules.compute_flags(
+        pol, {"claim_type": c.claim_type, "incident_date": c.incident_date, "reported_at": c.reported_at}, sib, r.payable_inr, r.gross_inr, approved_n
+    )
     missing = rules.missing_documents(c.claim_type, docs)
-    excl = rules.exclusion_applies(json.loads(c.declarations_json))
+    excl = rules.exclusion_applies(c.declarations_json)
     g = s.get(models.Garage, c.garage_id)
     network = bool(g and g.network)
     ncb = rules.ncb_at_stake(pol)
     pay = r.payable_inr
+    senior = [
+        why
+        for hit, why in (
+            (c.claim_type == "theft", "every theft goes to a senior"),
+            (
+                "TOTAL_LOSS_CANDIDATE" in flags,
+                f"the repair costs {rules.inr(r.gross_inr)}, more than 75% of the insured value {rules.inr(p.idv_inr)}",
+            ),
+            ("HIGH_VALUE" in flags, f"the payout {rules.inr(pay)} is more than ₹1,00,000"),
+        )
+        if hit
+    ]
     checks = [
         ("R1", not (p.start_date <= c.incident_date <= p.end_date), f"incident {c.incident_date}, cover {p.start_date} → {p.end_date}"),
         ("R2", bool(excl), excl or "no exclusion declared"),
         ("R3", bool(missing), f"missing: {', '.join(missing)}" if missing else "all required documents submitted"),
-        ("R4", c.claim_type == "theft" or "TOTAL_LOSS_CANDIDATE" in flags or "HIGH_VALUE" in flags,
-         f"type {c.claim_type}, gross {rules.inr(r.gross_inr)} vs 75% of IDV {rules.inr(int(0.75 * p.idv_inr))}, payout {rules.inr(pay)}"),
-        ("R5", any(f in flags for f in ("EARLY_CLAIM", "LATE_INTIMATION", "DUPLICATE_SUSPECTED")),
-         ", ".join(f for f in flags if f in ("EARLY_CLAIM", "LATE_INTIMATION", "DUPLICATE_SUSPECTED")) or "no early/late/duplicate flag"),
+        ("R4", bool(senior), "; ".join(senior) or "no theft, no possible total loss, and the payout isn't more than ₹1,00,000"),
+        (
+            "R5",
+            any(f in flags for f in ("EARLY_CLAIM", "LATE_INTIMATION", "DUPLICATE_SUSPECTED")),
+            ", ".join(f for f in flags if f in ("EARLY_CLAIM", "LATE_INTIMATION", "DUPLICATE_SUSPECTED")) or "no early/late/duplicate flag",
+        ),
         ("R6", ncb > 0 and pay < ncb, f"payout {rules.inr(pay)} vs NCB at stake {rules.inr(ncb)}"),
         ("R7", pay <= 25000 and network, f"payout {rules.inr(pay)} ≤ ₹25,000? garage network: {network}"),
         ("R8", True, "fallback"),
@@ -262,10 +318,14 @@ def rule_trace(s, c: models.Claim) -> dict:
     first = next(rid for rid, hit, _ in checks if hit)
     checks[-1] = ("R8", first == "R8", "anything else → manual review")
     return {
-        "claim_id": c.claim_id, "flags_now": flags, "first_matching_rule": first,
+        "claim_id": c.claim_id,
+        "flags_now": flags,
+        "first_matching_rule": first,
         "rules": [{"rule": rid, "matches": bool(hit), "detail": d, "decides": rid == first} for rid, hit, d in checks],
-        "payout_used_inr": pay, "priced": bool(est) or c.claim_type == "theft",
-        "current_status": c.status, "stored_engine_reason": c.engine_reason,
+        "payout_used_inr": pay,
+        "priced": bool(est) or c.claim_type == "theft",
+        "current_status": c.status,
+        "stored_engine_reason": c.engine_reason,
     }
 
 
@@ -275,12 +335,23 @@ def t_check_rules(s, claim_id: str) -> dict:
 
 def t_get_garage(s, garage_id: str) -> dict:
     from .routes import _garage_contacts
+
     g = s.get(models.Garage, (garage_id or "").strip().upper())
     if not g:
-        return {"garage_id": garage_id, "known": False,
-                "note": "Not in our garage list (customer's own garage, or no garage for theft): treated as non-network, no cashless."}
-    return {"garage_id": g.garage_id, "known": True, "name": g.name, "city": g.city, "network": g.network,
-            "cashless": g.network, **_garage_contacts().get(g.garage_id, {})}
+        return {
+            "garage_id": garage_id,
+            "known": False,
+            "note": "Not in our garage list (customer's own garage, or no garage for theft): treated as non-network, no cashless.",
+        }
+    return {
+        "garage_id": g.garage_id,
+        "known": True,
+        "name": g.name,
+        "city": g.city,
+        "network": g.network,
+        "cashless": g.network,
+        **_garage_contacts().get(g.garage_id, {}),
+    }
 
 
 def t_lookup_rule(s, clause: str) -> dict:
@@ -293,79 +364,174 @@ def t_lookup_rule(s, clause: str) -> dict:
 
 def t_get_outbox(s, claim_id: str) -> dict:
     c = _claim(s, claim_id)
-    ns = s.execute(select(models.Notification).where(models.Notification.claim_id == c.claim_id)
-                   .order_by(models.Notification.id)).scalars()
+    ns = s.execute(select(models.Notification).where(models.Notification.claim_id == c.claim_id).order_by(models.Notification.id)).scalars()
     return {"claim_id": c.claim_id, "messages": [{"at": n.created_at, "template": n.template, "to": n.to_role, "message": n.message} for n in ns]}
 
 
 def _fn(name, desc, props, required):
-    return {"type": "function", "function": {"name": name, "description": desc,
-            "parameters": {"type": "object", "properties": props, "required": required}}}
+    return {
+        "type": "function",
+        "function": {"name": name, "description": desc, "parameters": {"type": "object", "properties": props, "required": required}},
+    }
 
 
-CLAIM_ID = {"claim_id": {"type": "string", "description": "Claim id, e.g. CL-0115"}}
-POLICY_NO = {"policy_no": {"type": "string", "description": "Policy number, e.g. MP-1002"}}
+CLAIM_ID = {"claim_id": {"type": "string", "description": "The claim you were asked to review, or another one from get_policy_claims"}}
+POLICY_NO = {"policy_no": {"type": "string", "description": "The policy_no from get_claim"}}
 REQUIRED_TOOLS = ["get_claim", "check_rules", "calculate_payout"]
 DECISIONS = ["APPROVE", "REJECT", "REQUEST_DOCUMENTS", "ESCALATE_SENIOR", "NEED_HUMAN_JUDGEMENT"]
 
 TOOLS = [
-    _fn("get_claim", "The claim: dates, days to report, description, declarations, documents (submitted and missing), estimate lines, status, flags, engine reason, uploaded files and history.", CLAIM_ID, ["claim_id"]),
-    _fn("get_policy", "The policy: holder, car, first registration date, IDV, cover dates, zero-dep, NCB % and NCB at stake.", POLICY_NO, ["policy_no"]),
-    _fn("get_policy_claims", "Every claim on this policy (for duplicates and claim history) and the number of approved claims this policy year (zero-dep limit).", POLICY_NO, ["policy_no"]),
-    _fn("calculate_payout", "Runs the payout calculator (M-2…M-5, PAYOUT) on the claim's estimate: line-by-line depreciation with the reason, deductible, IDV cap, payable amount.", CLAIM_ID, ["claim_id"]),
-    _fn("check_rules", "Runs the triage rules R1–R8 on the claim as it is now and shows each rule's result and which one decides.", CLAIM_ID, ["claim_id"]),
+    _fn(
+        "get_claim",
+        "The claim: dates, days to report, description, declarations, documents (submitted and missing), estimate lines, status, flags, engine reason, uploaded files and history.",
+        CLAIM_ID,
+        ["claim_id"],
+    ),
+    _fn(
+        "get_policy",
+        "The policy: holder, car, first registration date, IDV, cover dates, zero-dep, NCB % and NCB at stake.",
+        POLICY_NO,
+        ["policy_no"],
+    ),
+    _fn(
+        "get_policy_claims",
+        "Every claim on this policy (for duplicates and claim history) and the number of approved claims this policy year (zero-dep limit).",
+        POLICY_NO,
+        ["policy_no"],
+    ),
+    _fn(
+        "calculate_payout",
+        "Runs the payout calculator (M-2…M-5, PAYOUT) on the claim's estimate: line-by-line depreciation with the reason, deductible, IDV cap, payable amount, and what the customer pays the garage.",
+        CLAIM_ID,
+        ["claim_id"],
+    ),
+    _fn(
+        "check_rules",
+        "Runs the triage rules R1–R8 on the claim as it is now and shows each rule's result and which one decides.",
+        CLAIM_ID,
+        ["claim_id"],
+    ),
     _fn("get_garage", "The garage: name, city, network (cashless) or not, address and phone.", {"garage_id": {"type": "string"}}, ["garage_id"]),
     _fn("lookup_rule", "The text of a rulebook clause, e.g. M-6, R5, B2-LATE_INTIMATION, PAYOUT.", {"clause": {"type": "string"}}, ["clause"]),
     _fn("get_outbox", "Messages already queued to the customer or ops lead for this claim.", CLAIM_ID, ["claim_id"]),
-    _fn("submit_recommendation", "Submit your recommendation for the human surveyor. Call once at the end (again only if a follow-up changes it).", {
-        "decision": {"type": "string", "enum": DECISIONS},
-        "amount_inr": {"type": "integer", "description": "Only for APPROVE: payable_inr from calculate_payout. Leave it out for every other decision."},
-        "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
-        "summary": {"type": "string", "description": "2–3 sentences for the surveyor: what this claim is and what to do."},
-        "reasons": {"type": "array", "items": {"type": "object", "properties": {
-            "point": {"type": "string"}, "clause": {"type": "string", "description": "Rulebook clause id"},
-            "evidence": {"type": "string", "description": "Tool that showed it, e.g. calculate_payout"}},
-            "required": ["point", "clause", "evidence"]}},
-        "risks": {"type": "array", "items": {"type": "string"}},
-        "open_questions": {"type": "array", "items": {"type": "string"}, "description": "What the human must check that you could not."},
-        "documents_to_request": {"type": "array", "items": {"type": "string"}, "description": "Document codes, for REQUEST_DOCUMENTS."},
-        "customer_message": {"type": "string", "description": "Draft message to the customer (the surveyor edits and sends it)."},
-    }, ["decision", "confidence", "summary", "reasons", "customer_message"]),
+    _fn(
+        "submit_recommendation",
+        "Submit your recommendation for the human surveyor. Call once at the end (again only if a follow-up changes it).",
+        {
+            "decision": {"type": "string", "enum": DECISIONS},
+            "amount_inr": {
+                "type": "integer",
+                "description": "Only for APPROVE: payable_inr from calculate_payout. Leave it out for every other decision.",
+            },
+            "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+            "summary": {"type": "string", "description": "2–3 sentences for the surveyor: what this claim is and what to do."},
+            "reasons": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "point": {
+                            "type": "string",
+                            "description": "One plain sentence, as you'd tell a colleague: what you found, with the amount, date or claim id. No flag names (write 'another claim on this policy happened 2 days earlier', not DUPLICATE_SUSPECTED).",
+                        },
+                        "clause": {"type": "string", "description": "Rulebook clause id"},
+                        "evidence": {"type": "string", "description": "Tool that showed it, e.g. calculate_payout"},
+                    },
+                    "required": ["point", "clause", "evidence"],
+                },
+            },
+            "risks": {"type": "array", "items": {"type": "string"}},
+            "open_questions": {"type": "array", "items": {"type": "string"}, "description": "What the human must check that you could not."},
+            "documents_to_request": {"type": "array", "items": {"type": "string"}, "description": "Document codes, for REQUEST_DOCUMENTS."},
+            "customer_message": {"type": "string", "description": "Draft message to the customer (the surveyor edits and sends it)."},
+        },
+        ["decision", "confidence", "summary", "reasons", "customer_message"],
+    ),
 ]
-TOOL_FUNCS = {"get_claim": t_get_claim, "get_policy": t_get_policy, "get_policy_claims": t_get_policy_claims,
-              "calculate_payout": t_calculate_payout, "check_rules": t_check_rules, "get_garage": t_get_garage,
-              "lookup_rule": t_lookup_rule, "get_outbox": t_get_outbox}
+TOOL_FUNCS: dict[str, Callable[..., dict]] = {
+    "get_claim": t_get_claim,
+    "get_policy": t_get_policy,
+    "get_policy_claims": t_get_policy_claims,
+    "calculate_payout": t_calculate_payout,
+    "check_rules": t_check_rules,
+    "get_garage": t_get_garage,
+    "lookup_rule": t_lookup_rule,
+    "get_outbox": t_get_outbox,
+}
+
+
+# How rules, drafts and decisions read in the trace and in the claim's history.
+RULE_WORDS = {
+    "R1": "the policy wasn't active that day",
+    "R2": "an exclusion applies",
+    "R3": "documents are missing",
+    "R4": "a senior decides",
+    "R5": "it was filed early, late or twice",
+    "R6": "the bonus is worth more than the payout",
+    "R7": "it can be approved right away",
+    "R8": "a person decides",
+}
+DRAFT_WORDS = {
+    "APPROVE": "approve",
+    "REJECT": "reject",
+    "REQUEST_DOCUMENTS": "ask for documents",
+    "ESCALATE_SENIOR": "send it to a senior",
+    "NEED_HUMAN_JUDGEMENT": "leave it to the surveyor",
+}
+
+
+def _day(iso: str) -> str:
+    """2026-12-17T09:30:00 → 17 Dec 2026"""
+    d = date.fromisoformat(iso[:10])
+    return f"{d.day} {d:%b %Y}"
+
+
+def system_prompt() -> str:
+    return SYSTEM_PROMPT.replace("<today>", _day(now_ist()))
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
 
 
 def _tool_summary(name: str, r: dict) -> str:
     """One readable line per tool result for the live trace."""
     try:
         if "error" in r:
-            return f"error: {r['error']}"
+            return f"It didn't work: {r['error']}"
         if name == "get_claim":
-            return (f"{r['claim_id']} · {r['claim_type']} · {r['status']} · {len(r['estimate_lines'])} line(s), gross {rules.inr(r['gross_estimate_inr'])}"
-                    f" · reported {r['days_from_incident_to_report']}d after · flags {', '.join(r['flags']) or 'none'}")
+            days, lines = r["days_from_incident_to_report"], r["estimate_lines"]
+            when = f"{_count(days, 'day')} after it happened" if days else "the same day"
+            bill = (
+                f"{_count(len(lines), 'line')} from the garage, {rules.inr(r['gross_estimate_inr'])} in all." if lines else "There are no prices yet."
+            )
+            return f"{r['claim_type'].capitalize()}, reported {when}." + ("" if r["claim_type"] == "theft" else f" {bill}")
         if name == "get_policy":
-            return (f"{r['holder_first_name']} · {r['vehicle']['make_model']} · IDV {rules.inr(r['idv_inr'])} · cover {r['start_date']} → {r['end_date']}"
-                    f" · zero-dep {'yes' if r['zero_dep_addon'] else 'no'} · NCB at stake {rules.inr(r['ncb_at_stake_inr'])}")
+            return (
+                f"{r['holder_first_name']}'s {r['vehicle']['make_model']}, insured for {rules.inr(r['idv_inr'])} from {_day(r['start_date'])} to {_day(r['end_date'])}, "
+                f"{'with' if r['zero_dep_addon'] else 'without'} zero-dep. No-claim bonus worth {rules.inr(r['ncb_at_stake_inr'])}."
+            )
         if name == "get_policy_claims":
-            return f"{len(r['claims'])} claim(s) on {r['policy_no']} · {r['approved_claims_this_policy_year']} approved this policy year"
+            return (
+                f"{_count(len(r['claims']), 'claim')} on {r['policy_no']}, {r['approved_claims_this_policy_year']} of them approved this policy year."
+            )
         if name == "calculate_payout":
-            return f"payable {rules.inr(r['payable_inr'])} · {r['summary']}" + (" · NOT PRICED" if r.get("warning") else "")
+            return f"{r['summary']}." + (" There are no prices yet." if r.get("warning") else "")
         if name == "check_rules":
-            return f"decided by {r['first_matching_rule']} · " + " ".join(f"{x['rule']}{'✓' if x['matches'] else '·'}" for x in r["rules"])
+            return f"{r['first_matching_rule']} decides: {RULE_WORDS[r['first_matching_rule']]}."
         if name == "get_garage":
-            return f"{r.get('name', r['garage_id'])} · {'network, cashless' if r.get('network') else 'non-network'}"
+            return f"{r.get('name', r['garage_id'])}, {'in' if r.get('network') else 'not in'} our network."
         if name == "lookup_rule":
-            return f"{r['clause']}: {r.get('text', 'not found')[:110]}"
+            return str(r.get("text", "There is no such rule."))
         if name == "get_outbox":
-            return f"{len(r['messages'])} message(s): " + ", ".join(m["template"] for m in r["messages"])
-    except Exception:
-        pass
+            return f"{_count(len(r['messages']), 'message')} so far."
+    except (KeyError, TypeError):
+        return json.dumps(r)[:140]  # an unexpected shape: show the raw result
     return json.dumps(r)[:140]
 
 
 # ---------------------------------------------------------------- guardrails (server-side, deterministic)
+
 
 def guardrails(s, claim_id: str, rec: dict, tools_called: set[str]) -> list[dict]:
     """Checks the draft against the real numbers. Results are shown next to the draft."""
@@ -383,16 +549,19 @@ def guardrails(s, claim_id: str, rec: dict, tools_called: set[str]) -> list[dict
     if dec == "APPROVE":
         amt = rec.get("amount_inr")
         if not pay.get("warning"):
-            add(amt is not None and abs(int(amt) - pay["payable_inr"]) <= 1, "Approve amount equals the payout calculator",
-                f"draft {rules.inr(amt or 0)} vs calculator {rules.inr(pay['payable_inr'])}")
+            add(
+                amt is not None and abs(int(amt) - pay["payable_inr"]) <= 1,
+                "Approve amount equals the payout calculator",
+                f"draft {rules.inr(amt or 0)} vs calculator {rules.inr(pay['payable_inr'])}",
+            )
         else:
             add(False, "Claim is priced before approving", "no estimate lines — price the quotation first")
         add(amt is None or int(amt) <= pay["idv_inr"], "Amount within the IDV (M-2)", rules.inr(pay["idv_inr"]))
     if dec == "REJECT":
         basis = trace["first_matching_rule"] in ("R1", "R2") or any(
-            str(r.get("clause", "")).upper() in ("M-1", "M-6", "M-7", "B2-DUPLICATE_SUSPECTED") for r in rec.get("reasons", []))
-        add(basis, "Rejection cites a policy basis (M-1, M-6, M-7 or a duplicate)",
-            "engine: " + trace["first_matching_rule"])
+            str(r.get("clause", "")).upper() in ("M-1", "M-6", "M-7", "B2-DUPLICATE_SUSPECTED") for r in rec.get("reasons", [])
+        )
+        add(basis, "Rejection cites a policy basis (M-1, M-6, M-7 or a duplicate)", "engine: " + trace["first_matching_rule"])
         add(True, "Rejection needs a person to confirm with a written reason (B4)")
     if dec == "REQUEST_DOCUMENTS":
         allowed = set(rules.DOCS_BY_TYPE.get(c.claim_type, [])) | {"PHOTOS", "REPAIR_ESTIMATE", "FIR", "RC", "DRIVING_LICENCE", "BOTH_KEYS"}
@@ -400,11 +569,17 @@ def guardrails(s, claim_id: str, rec: dict, tools_called: set[str]) -> list[dict
         add(bool(docs) and all(d in allowed for d in docs), "Requested documents are real document types", ", ".join(docs) or "none listed")
     reasons = rec.get("reasons") or []
     bad_clauses = [r.get("clause") for r in reasons if str(r.get("clause", "")).upper() not in RULEBOOK]
-    add(reasons and not bad_clauses, "Every reason cites a real rulebook clause",
-        ("unknown: " + ", ".join(map(str, bad_clauses))) if bad_clauses else f"{len(reasons)} reason(s)")
+    add(
+        reasons and not bad_clauses,
+        "Every reason cites a real rulebook clause",
+        ("unknown: " + ", ".join(map(str, bad_clauses))) if bad_clauses else f"{len(reasons)} reason(s)",
+    )
     unbacked = [r.get("evidence") for r in reasons if str(r.get("evidence", "")).split("(")[0].strip() not in tools_called]
-    add(reasons and not unbacked, "Every reason is backed by a tool the copilot actually called",
-        ("not called: " + ", ".join(map(str, unbacked))) if unbacked else "called: " + ", ".join(sorted(tools_called)))
+    add(
+        reasons and not unbacked,
+        "Every reason is backed by a tool the copilot actually called",
+        ("not called: " + ", ".join(map(str, unbacked))) if unbacked else "called: " + ", ".join(sorted(tools_called)),
+    )
     add({"get_claim", "calculate_payout"} <= tools_called, "Looked at the claim and ran the payout calculator before deciding")
     msg = rec.get("customer_message") or ""
     leaks = re.findall(r"\b(R[1-8]|M-\d|[A-Z]+_[A-Z_]+)\b", msg)
@@ -415,6 +590,7 @@ def guardrails(s, claim_id: str, rec: dict, tools_called: set[str]) -> list[dict
 
 
 # ---------------------------------------------------------------- LLM client
+
 
 class LLMError(Exception):
     pass
@@ -430,27 +606,30 @@ def _retry_after(e: urllib.error.HTTPError, text: str) -> float:
 
 def chat(cfg: dict, messages: list[dict], on_wait=None) -> dict:
     # max_tokens counts against Groq's tokens-per-minute budget even if unused, so keep it modest
-    body = {"model": cfg["model"], "messages": messages, "tools": TOOLS, "tool_choice": "auto",
-            "temperature": 0.1, "max_tokens": 1200}
+    body = {"model": cfg["model"], "messages": messages, "tools": TOOLS, "tool_choice": "auto", "temperature": 0.1, "max_tokens": 1200}
     if cfg["model"].startswith("openai/gpt-oss"):
         body["reasoning_effort"] = "low"
     data = json.dumps(body, separators=(",", ":")).encode()
     last = ""
     for attempt in range(8):
-        req = urllib.request.Request(cfg["base_url"].rstrip("/") + "/chat/completions", data=data, method="POST",
-                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {cfg['api_key']}",
-                                              "User-Agent": "claimdesk-copilot/1.0"})
+        req = urllib.request.Request(  # noqa: S310 (the address is a setting, not user input)
+            cfg["base_url"].rstrip("/") + "/chat/completions",
+            data=data,
+            method="POST",
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {cfg['api_key']}", "User-Agent": "claimdesk-copilot/1.0"},
+        )
         try:
-            with urllib.request.urlopen(req, timeout=90) as r:
-                return json.loads(r.read())
+            t0 = time.time()
+            with urllib.request.urlopen(req, timeout=90, context=TLS) as r:  # noqa: S310
+                return {**json.loads(r.read()), "ms": int((time.time() - t0) * 1000)}  # without the waits before it
         except urllib.error.HTTPError as e:
             text = e.read().decode(errors="replace")[:400]
             if e.code in (401, 403):
-                raise LLMError(f"The LLM provider refused the API key ({e.code}). Check the key in .env.")
-            last = f"HTTP {e.code}: {text}"
+                raise LLMError(f"Groq refused the API key (HTTP {e.code}). Check GROQ_API_KEY in the .env file.") from None
+            last = f"The model answered HTTP {e.code}: {text}"
             if e.code == 429:  # rate limit (free tier: 8,000 tokens/minute) → wait as told, then retry
                 if "tokens per day" in text or "(TPD)" in text:
-                    raise LLMError("Groq's daily token limit for this key is used up. Try again later or use another key.")
+                    raise LLMError("Groq's daily token limit for this key is used up. Try again later or use another key.") from None
                 wait = _retry_after(e, text)
                 if on_wait:
                     on_wait(wait)
@@ -459,27 +638,38 @@ def chat(cfg: dict, messages: list[dict], on_wait=None) -> dict:
             if e.code in (500, 502, 503, 504) or "tool_use_failed" in text:
                 time.sleep(1.5 * (attempt + 1))
                 continue
-            raise LLMError(last)
+            raise LLMError(last) from None
         except (urllib.error.URLError, TimeoutError) as e:
-            last = f"Can't reach the LLM provider: {e}"
+            last = f"The copilot can't reach its model right now ({getattr(e, 'reason', e)})."
             time.sleep(1.5 * (attempt + 1))
     raise LLMError(last)
 
 
+TYPOGRAPHY = str.maketrans({"\u00a0": " ", "\u2009": " ", "\u202f": " ", "\u2011": "-"})
+
+
+def _plain(value: Any) -> Any:
+    """The model's special spaces and hyphens as ordinary ones. On screen they look glued together, and they break claim ids."""
+    return json.loads(json.dumps(value, ensure_ascii=False).translate(TYPOGRAPHY))
+
+
 # ---------------------------------------------------------------- run log helpers
+
 
 def now_ist() -> str:
     from .routes import now_ist as n
+
     return n()
 
 
 def _step(run_id: int, kind: str, name: str = "", args=None, result=None, summary: str = "", ms: int = 0) -> None:
     with Session(engine) as s:
         seq = (s.query(models.AgentStep).filter(models.AgentStep.run_id == run_id).count()) + 1
-        s.add(models.AgentStep(run_id=run_id, seq=seq, at=now_ist(), kind=kind, name=name,
-                               args_json=json.dumps(args or {}, ensure_ascii=False),
-                               result_json=json.dumps(result, ensure_ascii=False) if result is not None else "",
-                               summary=summary, ms=ms))
+        s.add(
+            models.AgentStep(
+                run_id=run_id, seq=seq, at=now_ist(), kind=kind, name=name, args_json=args or {}, result_json=result, summary=summary, ms=ms
+            )
+        )
         s.commit()
 
 
@@ -496,7 +686,7 @@ def _jsonl(run_id: int, event: dict) -> None:
 
 def _save(run_id: int, **fields) -> None:
     with Session(engine) as s:
-        r = s.get(models.AgentRun, run_id)
+        r = s.get_one(models.AgentRun, run_id)
         for k, v in fields.items():
             setattr(r, k, v)
         s.commit()
@@ -512,7 +702,7 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
     claim_id = None
     tools_called: set[str] = set()
     with Session(engine) as s:
-        run = s.get(models.AgentRun, run_id)
+        run = s.get_one(models.AgentRun, run_id)
         claim_id, tokens = run.claim_id, run.tokens
         for st in s.execute(select(models.AgentStep).where(models.AgentStep.run_id == run_id, models.AgentStep.kind == "tool")).scalars():
             tools_called.add(st.name)
@@ -520,22 +710,31 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
     retried = False
     try:
         for _ in range(cfg["max_steps"]):
-            t0 = time.time()
-            resp = chat(cfg, messages, on_wait=lambda w: _step(run_id, "wait", summary=f"pacing to the API rate limit · resuming in {w:.0f}s"))
-            ms = int((time.time() - t0) * 1000)
-            msg = (resp.get("choices") or [{}])[0].get("message") or {}
+            resp = chat(cfg, messages, on_wait=lambda w: _step(run_id, "wait", summary=f"Waiting for the speed limit, going on in {w:.0f} seconds"))
+            msg = _plain((resp.get("choices") or [{}])[0].get("message") or {})
             tokens += (resp.get("usage") or {}).get("total_tokens", 0)
             calls = msg.get("tool_calls") or []
             thought = (msg.get("reasoning") or "").strip()
-            _step(run_id, "llm", cfg["model"], result={"reasoning": thought[:1500]} if thought else None,
-                  summary=(f"asked for {', '.join(c['function']['name'] for c in calls)}" if calls else "replied"), ms=ms)
+            _step(
+                run_id,
+                "llm",
+                cfg["model"],
+                result={"reasoning": thought[:1500]} if thought else None,
+                summary=(f"asked for {', '.join(c['function']['name'] for c in calls)}" if calls else "replied"),
+                ms=resp.get("ms", 0),
+            )
             assistant = {"role": "assistant", "content": msg.get("content") or ""}
             if calls:
-                assistant["tool_calls"] = [{"id": c["id"], "type": "function",
-                                            "function": {"name": c["function"]["name"], "arguments": c["function"].get("arguments") or "{}"}}
-                                           for c in calls]
+                assistant["tool_calls"] = [
+                    {
+                        "id": c["id"],
+                        "type": "function",
+                        "function": {"name": c["function"]["name"], "arguments": c["function"].get("arguments") or "{}"},
+                    }
+                    for c in calls
+                ]
             messages.append(assistant)
-            _save(run_id, messages_json=json.dumps(messages, ensure_ascii=False), tokens=tokens)
+            _save(run_id, messages_json=messages, tokens=tokens)
 
             if not calls:
                 text = (msg.get("content") or "").strip()
@@ -544,8 +743,13 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
                     _jsonl(run_id, {"kind": "answer", "text": text})
                     return _finish(run_id, "done")
                 if nudged:
-                    raise LLMError("The model stopped without submitting a recommendation.")
-                messages.append({"role": "user", "content": "Call submit_recommendation now with your best recommendation. Use NEED_HUMAN_JUDGEMENT and open_questions if you are unsure."})
+                    raise LLMError("The copilot stopped without handing in a suggestion.")
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "Call submit_recommendation now with your best recommendation. Use NEED_HUMAN_JUDGEMENT and open_questions if you are unsure.",
+                    }
+                )
                 nudged = True
                 continue
 
@@ -553,7 +757,7 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
             for c in calls:
                 name = c["function"]["name"]
                 try:
-                    args = json.loads(c["function"].get("arguments") or "{}")
+                    args = _plain(json.loads(c["function"].get("arguments") or "{}"))
                 except json.JSONDecodeError:
                     args, result = {}, {"error": "arguments were not valid JSON — call the tool again"}
                     messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(result)})
@@ -565,8 +769,19 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
                     missing_tools = [t for t in REQUIRED_TOOLS if t not in tools_called]
                     if missing_tools:  # investigate first: refuse the draft and say what's missing
                         result = {"error": f"Not recorded. Call {', '.join(missing_tools)} first, then submit again."}
-                        _step(run_id, "guardrails", "server checks", result=[{"ok": False, "check": "Required investigation done before drafting", "detail": "missing: " + ", ".join(missing_tools)}],
-                              summary=f"draft refused — must call {', '.join(missing_tools)} first")
+                        _step(
+                            run_id,
+                            "guardrails",
+                            "server checks",
+                            result=[
+                                {
+                                    "ok": False,
+                                    "check": "Required investigation done before drafting",
+                                    "detail": "missing: " + ", ".join(missing_tools),
+                                }
+                            ],
+                            summary="Sent back: it has to read the claim, the rules and the payout first",
+                        )
                         messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(result)})
                         continue
                     with Session(engine) as s:
@@ -574,21 +789,49 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
                     failed = [x for x in checks if not x["ok"]]
                     if failed and not retried:  # one chance to fix it, with the server's reasons
                         retried = True
-                        _step(run_id, "guardrails", "server checks", result=checks,
-                              summary=f"{len(checks) - len(failed)}/{len(checks)} passed — sent back to the copilot to fix: " + "; ".join(x["check"] for x in failed))
-                        messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(
-                            {"recorded": False, "fix_these": [f"{x['check']} ({x['detail']})" for x in failed],
-                             "note": "Fix these and call submit_recommendation again."}, ensure_ascii=False)})
+                        _step(
+                            run_id,
+                            "guardrails",
+                            "server checks",
+                            result=checks,
+                            summary=f"{len(checks) - len(failed)} of {len(checks)} checks passed. Sent back to fix: "
+                            + "; ".join(x["check"] for x in failed),
+                        )
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": c["id"],
+                                "content": json.dumps(
+                                    {
+                                        "recorded": False,
+                                        "fix_these": [f"{x['check']} ({x['detail']})" for x in failed],
+                                        "note": "Fix these and call submit_recommendation again.",
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        )
                         continue
-                    _step(run_id, "recommendation", name, args=args,
-                          summary=f"{args.get('decision')}" + (f" {rules.inr(args['amount_inr'])}" if args.get("amount_inr") else "") + f" · {args.get('confidence')} confidence")
+                    _step(
+                        run_id,
+                        "recommendation",
+                        name,
+                        args=args,
+                        summary=DRAFT_WORDS.get(args.get("decision", ""), "no decision").capitalize()
+                        + (f", {rules.inr(args['amount_inr'])}" if args.get("amount_inr") else "")
+                        + f", {args.get('confidence')} confidence",
+                    )
                     passed = sum(x["ok"] for x in checks)
-                    _step(run_id, "guardrails", "server checks", result=checks, summary=f"{passed}/{len(checks)} checks passed")
-                    _save(run_id, recommendation_json=json.dumps(args, ensure_ascii=False), guardrails_json=json.dumps(checks, ensure_ascii=False),
-                          outcome=None, outcome_by=None, outcome_note=None)
+                    _step(run_id, "guardrails", "server checks", result=checks, summary=f"{passed} of {len(checks)} checks passed")
+                    _save(run_id, recommendation_json=args, guardrails_json=checks, outcome=None, outcome_by=None, outcome_note=None)
                     _jsonl(run_id, {"kind": "recommendation", "claim_id": claim_id, "recommendation": args, "guardrails": checks})
-                    messages.append({"role": "tool", "tool_call_id": c["id"],
-                                     "content": json.dumps({"recorded": True, "note": "A human surveyor will review it. You cannot apply it yourself."})})
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": c["id"],
+                            "content": json.dumps({"recorded": True, "note": "A human surveyor will review it. You cannot apply it yourself."}),
+                        }
+                    )
                     submitted = True
                     continue
                 fn = TOOL_FUNCS.get(name)
@@ -597,7 +840,7 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
                     if not fn:
                         raise ToolError(f"Unknown tool {name}. Available: {', '.join(TOOL_FUNCS)}")
                     with Session(engine) as s:
-                        result = fn(s, **{k: v for k, v in args.items() if isinstance(k, str)})
+                        result = fn(s, **args)
                     tools_called.add(name)
                 except ToolError as e:
                     result = {"error": str(e)}
@@ -606,12 +849,14 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
                 ms = int((time.time() - t0) * 1000)
                 _step(run_id, "tool", name, args=args, result=result, summary=_tool_summary(name, result), ms=ms)
                 _jsonl(run_id, {"kind": "tool", "tool": name, "args": args, "ok": "error" not in result})
-                messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(result, ensure_ascii=False, separators=(",", ":"))[:6000]})
-            _save(run_id, messages_json=json.dumps(messages, ensure_ascii=False))
+                messages.append(
+                    {"role": "tool", "tool_call_id": c["id"], "content": json.dumps(result, ensure_ascii=False, separators=(",", ":"))[:6000]}
+                )
+            _save(run_id, messages_json=messages)
             if submitted:
                 _audit(claim_id, run_id)
                 return _finish(run_id, "done")
-        raise LLMError(f"Stopped after {cfg['max_steps']} steps without a recommendation.")
+        raise LLMError(f"The copilot stopped after {cfg['max_steps']} steps without a suggestion.")
     except Exception as e:  # noqa: BLE001 — any failure is shown in the trace, never crashes the API
         _step(run_id, "error", summary=str(e)[:500])
         _jsonl(run_id, {"kind": "error", "error": str(e)[:500]})
@@ -627,13 +872,20 @@ def _finish(run_id: int, status: str, error: str | None = None) -> None:
 def _audit(claim_id: str, run_id: int) -> None:
     """Note on the claim's audit trail that a draft exists (written by the server, not the agent)."""
     with Session(engine) as s:
-        r = s.get(models.AgentRun, run_id)
-        rec = json.loads(r.recommendation_json or "{}")
+        r = s.get_one(models.AgentRun, run_id)
+        rec = r.recommendation_json or {}
         if s.get(models.Claim, claim_id):
-            s.add(models.ClaimEvent(claim_id=claim_id, at=now_ist(), actor="copilot", action="NOTE",
-                                    note=f"Copilot run #{run_id} drafted: {rec.get('decision')}"
-                                         + (f" {rules.inr(rec['amount_inr'])}" if rec.get("amount_inr") else "")
-                                         + f" — waiting for {r.surveyor} to decide"))
+            s.add(
+                models.ClaimEvent(
+                    claim_id=claim_id,
+                    at=now_ist(),
+                    actor="copilot",
+                    action="NOTE",
+                    note=f"The copilot suggested to {DRAFT_WORDS.get(rec.get('decision', ''), 'look at it again')}"
+                    + (f" {rules.inr(rec['amount_inr'])}" if rec.get("amount_inr") else "")
+                    + f" (run {run_id})",
+                )
+            )
             s.commit()
 
 
@@ -645,58 +897,72 @@ def _start_thread(run_id: int, cfg: dict, messages: list[dict], follow_up: bool)
 
 # ---------------------------------------------------------------- API
 
+
 def _run_dict(r: models.AgentRun, s, with_steps: bool = True) -> dict:
-    d = {"id": r.id, "claim_id": r.claim_id, "surveyor": r.surveyor, "instruction": r.instruction,
-         "provider": r.provider, "model": r.model, "status": r.status, "started_at": r.started_at,
-         "finished_at": r.finished_at, "error": r.error, "tokens": r.tokens,
-         "recommendation": json.loads(r.recommendation_json) if r.recommendation_json else None,
-         "guardrails": json.loads(r.guardrails_json) if r.guardrails_json else None,
-         "outcome": r.outcome, "outcome_by": r.outcome_by, "outcome_note": r.outcome_note}
+    d = {
+        "id": r.id,
+        "claim_id": r.claim_id,
+        "surveyor": r.surveyor,
+        "instruction": r.instruction,
+        "provider": r.provider,
+        "model": r.model,
+        "status": r.status,
+        "started_at": r.started_at,
+        "finished_at": r.finished_at,
+        "error": r.error,
+        "tokens": r.tokens,
+        "recommendation": r.recommendation_json,
+        "guardrails": r.guardrails_json,
+        "outcome": r.outcome,
+        "outcome_by": r.outcome_by,
+        "outcome_note": r.outcome_note,
+    }
     steps = s.execute(select(models.AgentStep).where(models.AgentStep.run_id == r.id).order_by(models.AgentStep.seq)).scalars().all()
     d["tool_calls"] = sum(1 for x in steps if x.kind == "tool")
     if with_steps:
-        d["steps"] = [{"seq": x.seq, "at": x.at, "kind": x.kind, "name": x.name, "args": json.loads(x.args_json or "{}"),
-                       "result": json.loads(x.result_json) if x.result_json else None, "summary": x.summary, "ms": x.ms} for x in steps]
+        d["steps"] = [
+            {"seq": x.seq, "at": x.at, "kind": x.kind, "name": x.name, "args": x.args_json, "result": x.result_json, "summary": x.summary, "ms": x.ms}
+            for x in steps
+        ]
     return d
 
 
-def _check_surveyor(name: str) -> None:
-    from .routes import CAR_SURVEYORS
-    if name not in CAR_SURVEYORS:
-        raise HTTPException(403, f"{name} is not a verified car insurance surveyor.")
-
-
 @router.get("/config")
-def get_config() -> dict:
+def get_config(user: Staff) -> dict:
     cfg = config()
-    return {"configured": bool(cfg["api_key"] and cfg["model"]), "provider": cfg["provider"], "model": cfg["model"],
-            "max_steps": cfg["max_steps"], "tools": [t["function"]["name"] for t in TOOLS], "reviewable_statuses": sorted(REVIEWABLE)}
+    return {
+        "configured": bool(cfg["api_key"] and cfg["model"]),
+        "provider": cfg["provider"],
+        "model": cfg["model"],
+        "max_steps": cfg["max_steps"],
+        "tools": [t["function"]["name"] for t in TOOLS],
+        "reviewable_statuses": sorted(REVIEWABLE),
+    }
 
 
 @router.get("/rules")
-def get_rules() -> dict:
+def get_rules(user: Staff) -> dict:
     return {"clauses": RULEBOOK}
 
 
 @router.get("/prompt")
-def get_prompt() -> dict:
+def get_prompt(user: Staff) -> dict:
     """The exact system prompt and tool definitions — shown in the ops app for transparency."""
-    return {"system_prompt": SYSTEM_PROMPT, "tools": TOOLS}
+    return {"system_prompt": system_prompt(), "tools": TOOLS}
 
 
 class ReviewBody(BaseModel):
     claim_id: str
-    surveyor: str
+    surveyor: str | None = None  # optional: the login says who it is
     instruction: str = Field(default="", max_length=500)
 
 
 @router.post("/review", status_code=202)
-def start_review(body: ReviewBody) -> dict:
-    _check_surveyor(body.surveyor)
+def start_review(body: ReviewBody, user: Surveyor) -> dict:
+    surveyor = acting_name(user, body.surveyor)
     cfg = config()
     if not cfg["api_key"] or not cfg["model"]:
-        raise HTTPException(503, f"The copilot isn't set up yet: put your API key in .env "
-                                 f"(GROQ_API_KEY) and restart the backend.")
+        raise HTTPException(503, "The copilot isn't set up yet: put your API key in .env (GROQ_API_KEY) and restart the backend.")
     with Session(engine) as s:
         c = s.get(models.Claim, body.claim_id.strip().upper())
         if not c:
@@ -707,22 +973,32 @@ def start_review(body: ReviewBody) -> dict:
         if busy and busy.id in _running:
             return _run_dict(busy, s)
         ask = body.instruction.strip() or f"Review {c.claim_id} and tell me what to do."
-        messages = [{"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": f"Surveyor {body.surveyor}: {ask}\n(Claim to review: {c.claim_id})"}]
-        r = models.AgentRun(claim_id=c.claim_id, surveyor=body.surveyor, instruction=ask, provider=cfg["provider"],
-                            model=cfg["model"], status="running", started_at=now_ist(), messages_json=json.dumps(messages))
+        messages = [
+            {"role": "system", "content": system_prompt()},
+            {"role": "user", "content": f"Surveyor {surveyor}: {ask}\n(Claim to review: {c.claim_id})"},
+        ]
+        r = models.AgentRun(
+            claim_id=c.claim_id,
+            surveyor=surveyor,
+            instruction=ask,
+            provider=cfg["provider"],
+            model=cfg["model"],
+            status="running",
+            started_at=now_ist(),
+            messages_json=messages,
+        )
         s.add(r)
         s.commit()
         run_id = r.id
-    _step(run_id, "start", summary=f"{body.surveyor}: {ask}")
-    _jsonl(run_id, {"kind": "start", "claim_id": body.claim_id, "surveyor": body.surveyor, "model": cfg["model"]})
+    _step(run_id, "start", summary=f"{surveyor}: {ask}")
+    _jsonl(run_id, {"kind": "start", "claim_id": body.claim_id, "surveyor": surveyor, "model": cfg["model"]})
     _start_thread(run_id, cfg, messages, follow_up=False)
     with Session(engine) as s:
-        return _run_dict(s.get(models.AgentRun, run_id), s)
+        return _run_dict(s.get_one(models.AgentRun, run_id), s)
 
 
 @router.get("/runs")
-def list_runs(claim_id: str | None = None, limit: int = 100) -> dict:
+def list_runs(user: Staff, claim_id: str | None = None, limit: int = 100) -> dict:
     with Session(engine) as s:
         q = select(models.AgentRun).order_by(models.AgentRun.id.desc()).limit(min(limit, 500))
         if claim_id:
@@ -731,7 +1007,7 @@ def list_runs(claim_id: str | None = None, limit: int = 100) -> dict:
 
 
 @router.get("/runs/{run_id}")
-def get_run(run_id: int) -> dict:
+def get_run(run_id: int, user: Staff) -> dict:
     with Session(engine) as s:
         r = s.get(models.AgentRun, run_id)
         if not r:
@@ -743,13 +1019,13 @@ def get_run(run_id: int) -> dict:
 
 
 class AskBody(BaseModel):
-    surveyor: str
+    surveyor: str | None = None  # optional: the login says who it is
     question: str = Field(min_length=2, max_length=500)
 
 
 @router.post("/runs/{run_id}/ask", status_code=202)
-def ask(run_id: int, body: AskBody) -> dict:
-    _check_surveyor(body.surveyor)
+def ask(run_id: int, body: AskBody, user: Surveyor) -> dict:
+    surveyor = acting_name(user, body.surveyor)
     cfg = config()
     if not cfg["api_key"]:
         raise HTTPException(503, "The copilot isn't set up yet: add the API key to .env and restart the backend.")
@@ -759,18 +1035,22 @@ def ask(run_id: int, body: AskBody) -> dict:
             raise HTTPException(404, "run not found")
         if run_id in _running:
             raise HTTPException(409, "The copilot is still working on this one.")
-        messages = json.loads(r.messages_json)
-        messages.append({"role": "user", "content": f"Surveyor {body.surveyor} asks: {body.question.strip()}"})
-        r.status, r.error, r.messages_json = "running", None, json.dumps(messages, ensure_ascii=False)
+        messages = [*r.messages_json, {"role": "user", "content": f"Surveyor {surveyor} asks: {body.question.strip()}"}]
+        r.status, r.error, r.messages_json = "running", None, messages
         s.commit()
-    _step(run_id, "human", body.surveyor, summary=body.question.strip())
+    _step(run_id, "human", surveyor, summary=body.question.strip())
     _start_thread(run_id, cfg, messages, follow_up=True)
     with Session(engine) as s:
-        return _run_dict(s.get(models.AgentRun, run_id), s)
+        return _run_dict(s.get_one(models.AgentRun, run_id), s)
 
 
-DECISION_TO_STATUS = {"APPROVE": "APPROVED", "REJECT": "REJECTED", "REQUEST_DOCUMENTS": "DOCS_PENDING",
-                      "ESCALATE_SENIOR": "SENIOR_REVIEW", "NEED_HUMAN_JUDGEMENT": "NOTE"}
+DECISION_TO_STATUS = {
+    "APPROVE": "APPROVED",
+    "REJECT": "REJECTED",
+    "REQUEST_DOCUMENTS": "DOCS_PENDING",
+    "ESCALATE_SENIOR": "SENIOR_REVIEW",
+    "NEED_HUMAN_JUDGEMENT": "NOTE",
+}
 
 
 def record_decision(run_id: int, claim_id: str, surveyor: str, status: str, amount: int | None, message: str) -> None:
@@ -780,35 +1060,43 @@ def record_decision(run_id: int, claim_id: str, surveyor: str, status: str, amou
         r = s.get(models.AgentRun, run_id)
         if not r or r.claim_id != claim_id or not r.recommendation_json:
             return
-        rec = json.loads(r.recommendation_json)
+        rec = r.recommendation_json
         changes = []
-        if DECISION_TO_STATUS.get(rec.get("decision")) != status:
-            changes.append(f"decision {rec.get('decision')} → {status}")
+        if DECISION_TO_STATUS.get(rec.get("decision", "")) != status:
+            changes.append(f"decided otherwise, the draft said: {DRAFT_WORDS.get(rec.get('decision', ''), 'no decision')}")
         if status == "APPROVED" and amount is not None and rec.get("amount_inr") not in (None, amount):
             changes.append(f"amount {rules.inr(rec['amount_inr'])} → {rules.inr(amount)}")
         if message and message.strip() != (rec.get("customer_message") or "").strip():
-            changes.append("customer message edited")
+            changes.append("changed the message")
         r.outcome = "edited" if changes else "accepted"
         r.outcome_by = surveyor
-        r.outcome_note = status + (" · " + "; ".join(changes) if changes else "")
-        s.add(models.ClaimEvent(claim_id=claim_id, at=now_ist(), actor=f"ops:{surveyor}", action="NOTE",
-                                note=f"Copilot run #{run_id} draft {r.outcome} by {surveyor}" + (f" ({'; '.join(changes)})" if changes else "")))
+        r.outcome_note = "; ".join(changes)
+        used = f"{surveyor} used the copilot's draft {'with changes' if changes else 'as it was'}"
+        s.add(
+            models.ClaimEvent(
+                claim_id=claim_id,
+                at=now_ist(),
+                actor=f"ops:{surveyor}",
+                action="NOTE",
+                note=f"{used} (run {run_id})" + (f" | {'; '.join(changes)}" if changes else ""),
+            )
+        )
         s.commit()
-    _step(run_id, "human", surveyor, summary=f"{surveyor} decided {status} — draft {'edited: ' + '; '.join(changes) if changes else 'accepted as is'}")
+    _step(run_id, "human", surveyor, summary=used + (": " + "; ".join(changes) if changes else ""))
     _jsonl(run_id, {"kind": "outcome", "by": surveyor, "status": status, "changes": changes})
 
 
 class OutcomeBody(BaseModel):
-    surveyor: str
-    outcome: str                    # accepted | edited | discarded
+    surveyor: str | None = None  # optional: the login says who it is
+    outcome: str  # accepted | edited | discarded
     final_decision: str = ""
     note: str = Field(default="", max_length=500)
 
 
 @router.post("/runs/{run_id}/outcome")
-def outcome(run_id: int, body: OutcomeBody) -> dict:
+def outcome(run_id: int, body: OutcomeBody, user: Surveyor) -> dict:
     """What the human did with the draft. Logged on the run and on the claim's audit trail."""
-    _check_surveyor(body.surveyor)
+    surveyor = acting_name(user, body.surveyor)
     if body.outcome not in ("accepted", "edited", "discarded"):
         raise HTTPException(400, "outcome must be accepted, edited or discarded")
     with Session(engine) as s:
@@ -817,12 +1105,19 @@ def outcome(run_id: int, body: OutcomeBody) -> dict:
             raise HTTPException(404, "run not found")
         if not r.recommendation_json:
             raise HTTPException(409, "This run has no draft to accept or discard.")
-        r.outcome, r.outcome_by, r.outcome_note = body.outcome, body.surveyor, (body.final_decision + (" · " + body.note if body.note else "")).strip(" ·")
+        r.outcome, r.outcome_by, r.outcome_note = body.outcome, surveyor, ", ".join(x for x in (body.final_decision, body.note) if x)
+        did = {"accepted": "used", "edited": "changed", "discarded": "dropped"}[body.outcome] + " the copilot's draft"
         if s.get(models.Claim, r.claim_id):
-            s.add(models.ClaimEvent(claim_id=r.claim_id, at=now_ist(), actor=f"ops:{body.surveyor}", action="NOTE",
-                                    note=f"Copilot run #{run_id} draft {body.outcome} by {body.surveyor}"
-                                         + (f" → {body.final_decision}" if body.final_decision else "") + (f" | {body.note}" if body.note else "")))
+            s.add(
+                models.ClaimEvent(
+                    claim_id=r.claim_id,
+                    at=now_ist(),
+                    actor=f"ops:{surveyor}",
+                    action="NOTE",
+                    note=f"{surveyor} {did} (run {run_id})" + (f" | {r.outcome_note}" if r.outcome_note else ""),
+                )
+            )
         s.commit()
-        _step(run_id, "human", body.surveyor, summary=f"draft {body.outcome}" + (f" → {body.final_decision}" if body.final_decision else ""))
-        _jsonl(run_id, {"kind": "outcome", "outcome": body.outcome, "by": body.surveyor, "final": body.final_decision})
+        _step(run_id, "human", surveyor, summary=f"{surveyor} {did}" + (f": {r.outcome_note}" if r.outcome_note else ""))
+        _jsonl(run_id, {"kind": "outcome", "outcome": body.outcome, "by": surveyor, "final": body.final_decision})
         return _run_dict(r, s)

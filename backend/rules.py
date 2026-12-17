@@ -1,11 +1,12 @@
 """Payout calculation (Part A rules) — plain Python, no LLM. Shared by preview + Level 2 triage."""
+
 from dataclasses import dataclass
 
 DEDUCTIBLE = 1000
 
 # part_type -> depreciation rate (metal depends on car age)
 DEPRECIATION = {
-    "plastic": 0.50,      # plastic, rubber
+    "plastic": 0.50,  # plastic, rubber
     "rubber": 0.50,
     "fibreglass": 0.30,
     "glass": 0.00,
@@ -15,7 +16,12 @@ DEPRECIATION = {
 
 # car age (full months) -> metal depreciation
 METAL_DEPRECIATION = [
-    (6, 0.00), (12, 0.05), (24, 0.10), (36, 0.15), (48, 0.25), (60, 0.35),
+    (6, 0.00),
+    (12, 0.05),
+    (24, 0.10),
+    (36, 0.15),
+    (48, 0.25),
+    (60, 0.35),
 ]
 METAL_DEPRECIATION_OVER_60 = 0.40
 
@@ -55,7 +61,7 @@ class PayoutResult:
     gross_inr: int
     payable_inr: int
     idv_inr: int
-    capped: bool          # hit the IDV cap
+    capped: bool  # hit the IDV cap
     zero_dep_applied: bool
     why_summary: str
 
@@ -77,23 +83,22 @@ def calculate_payout(
         gross += amount
         if zero_dep_applies:
             rate = 0.0
-            why = "Zero-dep add-on: no depreciation on this claim (first 2 approved claims per policy year)."
+            why = "The zero-dep add-on applies, so nothing comes off for wear. It covers the first 2 approved claims of each policy year."
         elif part == "metal":
             rate = metal_depreciation(first_registration_date, incident_date)
             age = months_between(first_registration_date, incident_date)
-            why = f"Metal is depreciated by the car's age on the incident date ({age} full months → {int(rate*100)}%)."
+            off = f"{round(rate * 100)}% comes off" if rate else "nothing comes off yet"
+            why = f"Metal loses value as the car gets older. On the day it happened this car was {age} full months old, so {off}."
         elif part in DEPRECIATION:
             rate = DEPRECIATION[part]
-            why = f"{part.capitalize()} parts are always depreciated at {int(rate*100)}%."
+            why = f"{part.capitalize()} always loses {round(rate * 100)}% for wear, whatever the car's age." if rate else f"Nothing comes off {part}."
         else:
             rate = 0.0
-            why = "Unknown part type: no depreciation applied; ops will verify."
+            why = "We don't know this kind of part, so nothing came off. A surveyor checks it."
         pct = round(rate * 100)
         payable = (amount * (100 - pct) + 50) // 100  # integer maths, .5 rounds up
         total += payable
-        lines.append(
-            LineBreakdown(line.get("item", ""), part, amount, rate, payable, why)
-        )
+        lines.append(LineBreakdown(line.get("item", ""), part, amount, rate, payable, why))
     payable_total = max(0, min(total - DEDUCTIBLE, idv_inr))
     capped = total - DEDUCTIBLE > idv_inr
     summary = (
@@ -111,7 +116,7 @@ def inr(n: int) -> str:
     s = str(n)
     if len(s) > 3:
         head, tail = s[:-3], s[-3:]
-        groups = []
+        groups: list[str] = []
         while len(head) > 2:
             groups.insert(0, head[-2:])
             head = head[:-2]
@@ -137,7 +142,25 @@ def missing_documents(claim_type: str, submitted: list[str]) -> list[str]:
     return [d for d in required if d not in have]
 
 
+# what a customer calls each document
+DOC_NAMES = {
+    "RC": "registration certificate (RC)",
+    "DRIVING_LICENCE": "driving licence",
+    "REPAIR_ESTIMATE": "garage's repair estimate",
+    "PHOTOS": "photos of the damage",
+    "FIR": "police FIR",
+    "BOTH_KEYS": "both car keys",
+}
+
+
+def name_documents(codes: list[str]) -> str:
+    """["RC", "FIR"] -> "registration certificate (RC) and police FIR", for messages to customers."""
+    names = [DOC_NAMES.get(c, c) for c in codes]
+    return " and ".join([", ".join(names[:-1]), names[-1]]) if len(names) > 1 else "".join(names)
+
+
 # ---------- M-9: NCB ----------
+
 
 def ncb_at_stake(policy: dict) -> int:
     """NCB discount the customer would lose at renewal if this claim is paid."""
@@ -146,8 +169,10 @@ def ncb_at_stake(policy: dict) -> int:
 
 # ---------- B2: flags, computed on every new claim ----------
 
+
 def days_between(d1: str, d2: str) -> int:
     from datetime import date
+
     y1, m1, dd1 = map(int, d1.split("-"))
     y2, m2, dd2 = map(int, d2.split("-"))
     return (date(y2, m2, dd2) - date(y1, m1, dd1)).days
@@ -156,7 +181,7 @@ def days_between(d1: str, d2: str) -> int:
 def compute_flags(
     policy: dict,
     claim: dict,
-    siblings: list[dict],          # other claims on the same policy
+    siblings: list[dict],  # other claims on the same policy
     payout_inr: int,
     gross_inr: int,
     approved_count_this_year: int,
@@ -215,6 +240,7 @@ def exclusion_applies(declarations: dict) -> str | None:
 
 # ---------- B3: triage, first match wins ----------
 
+
 def triage(
     policy: dict,
     claim: dict,
@@ -230,8 +256,7 @@ def triage(
     # R1: policy not active on the incident date (M-7)
     if not (policy["start_date"] <= claim["incident_date"] <= policy["end_date"]):
         return "REJECT_RECOMMENDED", (
-            f"R1: policy not active on {claim['incident_date']} "
-            f"(cover {policy['start_date']} → {policy['end_date']}) → reject recommended, payout ₹0"
+            f"R1: policy not active on {claim['incident_date']} (cover {policy['start_date']} → {policy['end_date']}) → reject recommended, payout ₹0"
         )
     # R2: any exclusion applies (M-6)
     why = exclusion_applies(declarations)
@@ -239,27 +264,29 @@ def triage(
         return "REJECT_RECOMMENDED", f"R2: exclusion — {why} → reject recommended, payout ₹0"
     # R3: any required document missing
     if missing:
-        return "DOCS_PENDING", (
-            f"R3: missing {', '.join(missing)} for a {claim['claim_type']} claim → docs pending"
-        )
+        return "DOCS_PENDING", (f"R3: missing {', '.join(missing)} (needed for {claim['claim_type']} claims) → docs pending")
     # R4: theft, total-loss candidate, or high value
     if claim["claim_type"] == "theft" or "TOTAL_LOSS_CANDIDATE" in flags or "HIGH_VALUE" in flags:
-        why = ("theft" if claim["claim_type"] == "theft"
-               else "gross estimate over 75% of IDV (total-loss candidate)" if "TOTAL_LOSS_CANDIDATE" in flags
-               else f"payout {inr(payout_inr)} > ₹1,00,000")
+        why = (
+            "theft"
+            if claim["claim_type"] == "theft"
+            else "gross estimate over 75% of IDV (total-loss candidate)"
+            if "TOTAL_LOSS_CANDIDATE" in flags
+            else f"payout {inr(payout_inr)} > ₹1,00,000"
+        )
         return "SENIOR_REVIEW", f"R4: {why} → senior review · payout {inr(payout_inr)}"
     # R5: early claim, late intimation or duplicate suspected
-    r5 = {"EARLY_CLAIM": "early claim (< 15 days after policy start)",
-          "LATE_INTIMATION": "late intimation (reported > 7 days after incident)",
-          "DUPLICATE_SUSPECTED": "possible duplicate (another claim within 3 days)"}
+    r5 = {
+        "EARLY_CLAIM": "early claim (< 15 days after policy start)",
+        "LATE_INTIMATION": "late intimation (reported > 7 days after incident)",
+        "DUPLICATE_SUSPECTED": "possible duplicate (another claim within 3 days)",
+    }
     hits = [r5[f] for f in r5 if f in flags]
     if hits:
         return "MANUAL_REVIEW", f"R5: {', '.join(hits)} → manual review · payout {inr(payout_inr)}"
     # R6: NCB at stake > 0 and payout < NCB at stake — the customer decides
     if ncb > 0 and payout_inr < ncb:
-        return "CUSTOMER_CONFIRMATION_PENDING", (
-            f"R6: payout {inr(payout_inr)} < {inr(ncb)} no-claim bonus at stake → customer decides"
-        )
+        return "CUSTOMER_CONFIRMATION_PENDING", (f"R6: payout {inr(payout_inr)} < {inr(ncb)} no-claim bonus at stake → customer decides")
     return after_customer_ok(payout_inr, garage_network)
 
 
@@ -275,18 +302,35 @@ def after_customer_ok(payout_inr: int, garage_network: bool) -> tuple[str, str]:
 
 # ---------- B4: notifications ----------
 
+
 def build_notifications(claim: dict, status: str, missing: list[str], payout_inr: int, ncb: int) -> list[dict]:
     """(template, to_role, message) rows for the outbox. Rejections are never written here."""
-    out = [{"template": "ACK", "to_role": "customer",
-            "message": f"Claim {claim['claim_id']} received. We're on it."}]
+    out = [{"template": "ACK", "to_role": "customer", "message": f"Claim {claim['claim_id']} received. We're on it."}]
     if status == "DOCS_PENDING":
-        out.append({"template": "DOCS_MISSING", "to_role": "customer",
-                    "message": f"Please send: {', '.join(missing)} so we can move your claim ahead."})
+        out.append(
+            {
+                "template": "DOCS_MISSING",
+                "to_role": "customer",
+                "message": f"Please send us your {name_documents(missing)}, so we can move your claim ahead.",
+            }
+        )
     if status == "FAST_TRACK_APPROVED":
-        out.append({"template": "APPROVED", "to_role": "customer",
-                    "message": f"Good news — your claim is approved for {inr(payout_inr)}. Cashless repairs can start."})
+        out.append(
+            {
+                "template": "APPROVED",
+                "to_role": "customer",
+                "message": f"Good news: your claim is approved for {inr(payout_inr)}. The cashless repair can start.",
+            }
+        )
     if status == "CUSTOMER_CONFIRMATION_PENDING":
-        out.append({"template": "NCB_ADVISORY", "to_role": "customer",
-                    "message": (f"Claiming {inr(payout_inr)} would cost you {inr(ncb)} in no-claim bonus at renewal. "
-                                f"Many people pay small repairs themselves. Your call — continue or withdraw.")})
+        out.append(
+            {
+                "template": "NCB_ADVISORY",
+                "to_role": "customer",
+                "message": (
+                    f"Claiming {inr(payout_inr)} would cost you {inr(ncb)} in no-claim bonus at renewal. "
+                    f"Many people pay small repairs themselves. It's your call: continue or withdraw."
+                ),
+            }
+        )
     return out

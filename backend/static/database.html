@@ -1,236 +1,558 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>ClaimDesk — Live database</title>
-<style>
-  :root { --primary:#8E1EA2; --secondary:#C654C3; --tertiary:#FFC0DE; --surface:#FFF4FA; --white:#FFFFFF; --ink:#2B0B31; --muted:#6E5573; --line:#F6D9EA; }
-  * { box-sizing: border-box; }
-  body { margin:0; font-family:"Inter",-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--surface); color:var(--ink); }
-  header { position:sticky; top:0; z-index:5; background:var(--primary); color:var(--white); padding:12px 22px; display:flex; gap:14px; align-items:center; flex-wrap:wrap; }
-  .brand { font-weight:800; font-size:1.1rem; display:flex; align-items:center; gap:10px; }
-  .mark { width:30px; height:30px; border-radius:9px; background:var(--tertiary); color:var(--primary); display:grid; place-items:center; font-weight:900; }
-  .path { font-size:.78rem; opacity:.85; font-family:ui-monospace,Menlo,monospace; }
-  .live { margin-left:auto; display:flex; align-items:center; gap:8px; font-size:.85rem; cursor:pointer; user-select:none; }
-  .dot { width:10px; height:10px; border-radius:50%; background:var(--tertiary); }
-  .live.on .dot { background:var(--white); animation:pulse 1.4s infinite; }
-  @keyframes pulse { 50% { box-shadow:0 0 0 6px rgba(255,255,255,0); } 0% { box-shadow:0 0 0 0 rgba(255,255,255,.7); } }
-  .wrap { display:grid; grid-template-columns:230px 1fr; gap:18px; padding:18px 22px; max-width:1500px; margin:0 auto; }
-  aside .card, main .card { background:var(--white); border-radius:14px; box-shadow:0 8px 24px rgba(142,30,162,.1); padding:14px; margin-bottom:14px; }
-  h2 { margin:0 0 10px; font-size:.78rem; text-transform:uppercase; letter-spacing:.08em; color:var(--primary); }
-  .tbl { display:flex; justify-content:space-between; width:100%; background:none; border:0; padding:8px 10px; border-radius:9px; cursor:pointer; font-size:.92rem; color:var(--ink); font-family:inherit; }
-  .tbl:hover { background:var(--surface); }
-  .tbl.on { background:var(--primary); color:var(--white); }
-  .tbl .n { background:var(--tertiary); color:var(--ink); border-radius:9px; padding:0 7px; font-size:.78rem; }
-  .btn { background:var(--primary); color:var(--white); border:0; border-radius:9px; padding:8px 14px; cursor:pointer; font-weight:600; font-size:.88rem; font-family:inherit; }
-  .btn:hover { background:var(--secondary); }
-  .btn.ghost { background:var(--white); color:var(--primary); border:1.5px solid var(--primary); }
-  .btn.sm { padding:5px 10px; font-size:.8rem; }
-  .toolbar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
-  .toolbar h1 { margin:0; font-size:1.25rem; color:var(--primary); }
-  .toolbar input { padding:8px 12px; border:1.5px solid var(--line); border-radius:999px; min-width:240px; font-size:.9rem; }
-  .hint { font-size:.8rem; color:var(--muted); }
-  .grid { overflow:auto; max-height:62vh; border-radius:10px; border:1px solid var(--line); }
-  table { border-collapse:collapse; width:100%; font-size:.8rem; background:var(--white); }
-  th { position:sticky; top:0; background:var(--tertiary); text-align:left; padding:7px 9px; font-size:.72rem; white-space:nowrap; z-index:1; }
-  th .pk { color:var(--primary); }
-  td { padding:6px 9px; border-bottom:1px solid var(--surface); max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:top; }
-  td.cell { cursor:text; }
-  td.cell:hover { outline:1px dashed var(--secondary); }
-  td[contenteditable="true"] { white-space:pre-wrap; max-width:none; outline:2px solid var(--primary); background:var(--surface); }
-  td.null { color:var(--muted); font-style:italic; }
-  tr.flash td { animation:flash 2s ease-out; }
-  @keyframes flash { from { background:var(--tertiary); } to { background:transparent; } }
-  .del { background:none; border:0; cursor:pointer; color:var(--muted); font-size:.95rem; }
-  .del:hover { color:var(--primary); }
-  .addrow { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:8px; margin-top:10px; }
-  .addrow label { font-size:.72rem; color:var(--muted); display:flex; flex-direction:column; gap:2px; }
-  .addrow input { padding:6px 8px; border:1.5px solid var(--line); border-radius:7px; font-size:.82rem; }
-  textarea { width:100%; min-height:70px; font-family:ui-monospace,Menlo,monospace; font-size:.85rem; padding:10px; border:1.5px solid var(--line); border-radius:10px; }
-  .msg { font-size:.85rem; font-weight:600; color:var(--primary); min-height:1.2em; margin:6px 0 0; }
-  .check { font-size:.82rem; padding:6px 0; border-bottom:1px solid var(--surface); }
-  .check b { color:var(--primary); }
-  .ok { color:var(--primary); font-weight:700; }
-  .bad { background:var(--tertiary); padding:0 6px; border-radius:6px; font-weight:700; }
-  .examples { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; }
-  details summary { cursor:pointer; color:var(--secondary); font-weight:600; font-size:.88rem; margin-top:10px; }
-  @media (max-width:800px) { .wrap { grid-template-columns:1fr; } }
-</style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#8E1EA2" />
+  <title>ClaimDesk Database</title>
+  <link rel="icon" type="image/svg+xml" href="/shared/logo.svg" />
+  <link rel="stylesheet" href="/shared/theme.css" />
+  <link rel="stylesheet" href="/shared/desk.css" />
+  <style>
+    /* Colours, buttons, fields and windows: shared/theme.css. The menu, the page frame and the login: shared/desk.css.
+       Here: the table, the panel with one row, the SQL box and the data check. */
+
+    /* the page fills the window and only the table scrolls, so its column names and its keys stay in sight */
+    main { display: flex; flex-direction: column; height: 100dvh; padding-bottom: 20px; }
+    main > section { flex: 1; display: flex; flex-direction: column; width: 100%; max-width: none; min-height: 0; }
+    .side nav a { min-height: 42px; }
+    .tools { align-items: center; margin-bottom: 16px; }
+    .tools .tick { align-items: center; min-height: 46px; padding-inline: 4px; }
+    .grid { flex: 0 1 auto; min-height: 120px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r); }
+    .grid table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: .9375rem; }
+    .grid th, .grid td { max-width: 340px; padding: 9px 14px; border-bottom: 1px solid var(--line); overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+    .grid th { position: sticky; z-index: 2; top: 0; background: var(--surface); color: var(--muted); font-size: .875rem; font-weight: 600; }
+    .grid th button { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; font-weight: 600; }
+    .grid th button:hover, .grid th[aria-sort] { color: var(--primary); }
+    .grid th:first-child, .grid td:first-child { position: sticky; left: 0; z-index: 1; background: var(--white); box-shadow: 1px 0 var(--line); }
+    .grid th:first-child { z-index: 3; background: var(--surface); }
+    .grid td a { font-weight: 600; text-decoration: none; }
+    .grid tbody tr[data-to] { cursor: pointer; }
+    .grid tbody tr[data-to]:hover td { background: var(--soft); }
+    .grid .n { text-align: right; font-variant-numeric: tabular-nums; }
+    .grid .none { color: var(--muted); font-size: .8125rem; }
+    .grid tr.new td { animation: new 2.5s ease-out; }
+    @keyframes new { from { background: var(--tertiary); } }
+    .foot { display: flex; gap: 16px; min-height: 24px; margin-top: 12px; color: var(--muted); font-size: .9375rem; }
+
+    /* one row, in a panel from the right */
+    .panel { inset: 0 0 0 auto; margin: 0; width: min(520px, 100vw); max-width: none; height: 100dvh; max-height: none; border-radius: 0; }
+    .panel[open] { animation-name: slide; }
+    @keyframes slide { from { transform: translateX(40px); opacity: 0; } }
+    .panel form { display: flex; flex-direction: column; height: 100%; }
+    .panel-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 24px 20px 18px 28px; border-bottom: 1px solid var(--line); }
+    .panel-top h2 { font-size: 1.5rem; overflow-wrap: anywhere; outline: none; }
+    #row-fields { flex: 1; display: grid; gap: 20px; align-content: start; overflow-y: auto; padding: 22px 28px 32px; }
+    .field-top { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+    .field-top label, .field-top b { margin: 0; font-size: .9375rem; font-weight: 600; }
+    .field-top small { margin-right: auto; }
+    .field textarea { min-height: 46px; }
+    .field .mono, #sql { font: .875rem/1.6 var(--mono); }
+    .null { padding: 1px 9px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--field); color: var(--muted); font-size: .8125rem; font-weight: 600; }
+    .null:hover { color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+    .null[aria-pressed=true] { background: var(--primary); box-shadow: none; color: var(--white); }
+    .panel-end { display: grid; gap: 12px; padding: 16px 28px 20px; border-top: 1px solid var(--line); }
+    .panel-btns { display: flex; justify-content: space-between; gap: 12px; }
+    .panel-btns #row-save { margin-left: auto; }
+
+    /* SQL */
+    #sql { min-height: 148px; max-height: 40dvh; flex: none; margin-top: 24px; tab-size: 2; }
+    .sql-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 10px; margin: 14px 0 22px; }
+    .sql-row .hint { margin-right: auto; }
+    #sql-out:empty { display: none; }
+
+    /* data check */
+    #checks { margin-top: 20px; overflow: auto; }
+    .check { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 4px 16px; padding: 18px 0; border-bottom: 1px solid var(--line); }
+    .check .tile { grid-row: 1 / 3; }
+    .check b { display: block; }
+    .check table { margin-top: 12px; border-collapse: collapse; font-size: .9375rem; }
+    .check th, .check td { padding: 6px 28px 6px 0; text-align: left; vertical-align: top; }
+    .check td:first-child { white-space: nowrap; }
+    .check th { color: var(--muted); font-weight: 400; font-size: .875rem; }
+
+    @media (max-width: 1080px) { main { height: calc(100dvh - 60px); } }
+    @media (max-width: 720px) {
+      main { padding-bottom: 14px; }
+      .tools { flex-wrap: wrap; justify-content: space-between; margin-top: 16px; }
+      .search { flex-basis: 100%; max-width: none; }
+      .lead { font-size: 1rem; }
+      .grid th, .grid td { max-width: 240px; }
+      .panel-top, #row-fields, .panel-end { padding-inline: 20px; }
+      .sql-row .hint { display: none; }
+      .sql-row .btn:first-child { flex-basis: 100%; }
+    }
+  </style>
 </head>
 <body>
-<header>
-  <div class="brand"><span class="mark">C</span>ClaimDesk · Live database</div>
-  <span class="path" id="path"></span>
-  <div class="live on" id="live" title="Re-read the table every 3 seconds"><span class="dot"></span><span id="live-txt">Live · refreshing every 3s</span></div>
-</header>
+  <!-- small screens only: the menu slides in from here -->
+  <header class="bar">
+    <button class="icon-btn" onclick="openMenu(true)" aria-label="Open the menu" aria-controls="side"><i data-i="menu"></i></button>
+    <a class="logo" href="#table/claims"><i data-i="logo"></i>ClaimDesk <small>Database</small></a>
+  </header>
 
-<div class="wrap">
-  <aside>
-    <div class="card"><h2>Tables</h2><div id="tables"></div></div>
-    <div class="card">
-      <h2>Data folder check</h2>
-      <p class="hint" style="margin-top:0">Compares backend/data/*.json with what's actually in the DB.</p>
-      <div id="checks"></div>
-      <button class="btn sm" onclick="dataCheck()">Run check</button>
+  <aside class="side" id="side">
+    <div class="side-top">
+      <a class="logo" href="#table/claims"><i data-i="logo"></i>ClaimDesk <small>Database</small></a>
+      <button class="icon-btn" onclick="openMenu(false)" aria-label="Close the menu"><i data-i="x"></i></button>
     </div>
+    <nav id="nav" aria-label="Tables and tools"></nav>
+    <div id="me"></div>
   </aside>
+  <div class="shade" onclick="openMenu(false)"></div>
 
-  <main>
-    <div class="card">
-      <div class="toolbar">
-        <h1 id="t-name">—</h1>
-        <span class="hint" id="t-count"></span>
-        <input id="search" placeholder="Search any column…" oninput="debouncedLoad()" />
-        <span class="hint">Double-click a cell to edit · Enter saves · Esc cancels · type NULL for empty</span>
+  <main id="main" tabindex="-1">
+    <!-- ===================== ONE TABLE ===================== -->
+    <section id="view-table" hidden>
+      <h1 id="t-name"></h1>
+      <p class="lead" id="t-about"></p>
+      <div class="tools">
+        <div class="search"><i data-i="search"></i><input id="search" type="search" placeholder="Search in every column" aria-label="Search in every column" oninput="searchSoon()" /></div>
+        <label class="tick" title="Reads the table again every 3 seconds. Rows that changed light up."><input type="checkbox" id="live" checked /> Live updates</label>
+        <a class="btn quiet" id="add"><i data-i="plus"></i>Add a row</a>
       </div>
       <div class="grid" id="grid"></div>
-      <p class="msg" id="msg"></p>
-      <details id="add-box"><summary>+ Add a row</summary><div class="addrow" id="addrow"></div>
-        <button class="btn sm" style="margin-top:8px" onclick="insertRow()">Insert row</button></details>
-    </div>
+      <p class="foot"><span id="t-count"></span><button class="link" id="more" onclick="showMore()" hidden>Show more</button></p>
+    </section>
 
-    <div class="card">
-      <h2>Run SQL</h2>
-      <div class="examples">
-        <button class="btn ghost sm" onclick="ex(`SELECT claim_id, policy_no, status, engine_reason FROM claims WHERE status IN ('NEW','DOCS_PENDING','MANUAL_REVIEW','SENIOR_REVIEW','CUSTOMER_CONFIRMATION_PENDING','REJECT_RECOMMENDED') ORDER BY status_updated_at`)">Needs action</button>
-        <button class="btn ghost sm" onclick="ex(`SELECT c.claim_id, p.holder_first_name, p.make_model, c.status, c.reported_at FROM claims c JOIN policies p USING (policy_no) ORDER BY c.reported_at DESC LIMIT 10`)">Latest claims + customer</button>
-        <button class="btn ghost sm" onclick="ex(`SELECT at, claim_id, actor, action, from_status, to_status, note FROM claim_events ORDER BY id DESC LIMIT 20`)">Audit trail (latest)</button>
-        <button class="btn ghost sm" onclick="ex(`SELECT status, COUNT(*) AS n FROM claims GROUP BY status ORDER BY n DESC`)">Claims by status</button>
-      </div>
-      <textarea id="sql" placeholder="SELECT * FROM policies"></textarea>
-      <button class="btn" style="margin-top:8px" onclick="runSql()">Run</button>
-      <p class="msg" id="sql-msg"></p>
-      <div class="grid" id="sql-out" style="max-height:40vh"></div>
-    </div>
+    <!-- ===================== SQL ===================== -->
+    <section id="view-sql" hidden>
+      <h1>Run SQL</h1>
+      <p class="lead">One statement at a time, on <span id="where">the live database</span>. What you change is changed at once, and can't be undone.</p>
+      <textarea id="sql" rows="6" spellcheck="false" autocapitalize="none" aria-label="SQL statement" placeholder="SELECT * FROM policies"></textarea>
+      <div class="sql-row"><button class="btn" id="sql-btn" onclick="runSql()">Run</button><span class="hint" id="sql-keys"></span><span id="examples" hidden></span></div>
+      <p class="err" id="sql-err" role="alert"></p>
+      <div class="grid" id="sql-out"></div>
+      <p class="foot" id="sql-count" role="status"></p>
+    </section>
+
+    <!-- ===================== DATA CHECK ===================== -->
+    <section id="view-check" hidden>
+      <div class="h-row"><h1>Demo data check</h1><button class="btn quiet s" onclick="runCheck()"><i data-i="reset"></i>Check again</button></div>
+      <p class="lead">Compares the files in backend/data with the database. A claim's status is left out, because it moves on as people work.</p>
+      <div id="checks"></div>
+    </section>
+
+    <section id="view-closed" hidden></section>
   </main>
-</div>
 
-<script>
-let tables = [], current = "claims", meta = null, snapshot = {}, editing = false, live = true;
-const $ = id => document.getElementById(id);
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  <!-- one row: look at it, change it, delete it, or fill in a new one -->
+  <dialog id="row" class="panel" aria-labelledby="row-title">
+    <form onsubmit="savePanel(event)" oninput="edited(event)">
+      <div class="panel-top">
+        <div><p class="muted" id="row-table"></p><h2 id="row-title" tabindex="-1" autofocus></h2></div>
+        <button type="button" class="icon-btn" onclick="closePanel()" aria-label="Close"><i data-i="x"></i></button>
+      </div>
+      <div id="row-fields"></div>
+      <div class="panel-end">
+        <p class="err" id="row-err" role="alert"></p>
+        <div class="panel-btns"><button type="button" class="btn quiet" id="row-delete" onclick="deleteRow()"><i data-i="trash"></i>Delete</button><button class="btn" id="row-save"></button></div>
+      </div>
+    </form>
+  </dialog>
 
-async function api(path, body) {
-  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : `HTTP ${r.status}`);
-  return d;
+  <!-- opens on top of the page, also when a session ends, so nothing half-typed is lost -->
+  <dialog id="login" class="login" aria-labelledby="login-title">
+    <div class="login-brand">
+      <span class="logo"><i data-i="logo"></i>ClaimDesk <small>Database</small></span>
+      <div>
+        <p class="login-line">Every table, as it is right now.</p>
+        <p>For the ops lead, and only while ClaimDesk runs in development.</p>
+      </div>
+    </div>
+    <form onsubmit="login(event)">
+      <h2 id="login-title">Log in</h2>
+      <p class="muted" id="login-note"></p>
+      <div>
+        <label for="login-user">Username</label>
+        <input id="login-user" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+      </div>
+      <div>
+        <label for="login-pass">Password</label>
+        <input id="login-pass" type="password" autocomplete="current-password" required />
+      </div>
+      <p class="err" id="login-err" role="alert"></p>
+      <button class="btn wide" id="login-btn">Log in</button>
+    </form>
+  </dialog>
+
+  <script src="/shared/ui.js"></script>
+  <script src="/shared/desk.js"></script>
+  <script>
+/* The database page. Icons, windows and small helpers: shared/ui.js. The login and the calls to the API: shared/desk.js.
+   Every table, every row and both tools have an address of their own: #table/claims, #row/claims/CL-0115, #add/claims, #sql, #check. */
+
+// the tables in the order of the menu, with their icon and what they hold. A table that a later migration adds comes after these
+const ABOUT = {
+  claims: ["inbox", "One row for every claim, with its documents, prices and status, and the rule behind it."],
+  claim_events: ["activity", "The history of every claim. The apps only ever add to it."],
+  attachments: ["file", "The quotations that customers uploaded."],
+  notifications: ["message", "The messages for customers and for the ops lead."],
+  policies: ["shield", "The insured cars: value, dates, add-on and no-claim bonus."],
+  garages: ["garage", "The garages, and whether they are in the cashless network."],
+  users: ["user", "Who can log in to the ops app, and in which role. Passwords are never shown."],
+  agent_runs: ["copilot", "One row for every time the copilot read a claim: its suggestion, and what became of it."],
+  agent_steps: ["list", "What the copilot did in each run, step by step."],
+  alembic_version: ["database", "The last change made to the tables themselves. Better left alone."],
+};
+// columns that name a row of another table
+const POINTS_TO = { policy_no: "policies", claim_id: "claims", garage_id: "garages", run_id: "agent_runs" };
+const KINDS = [["BOOL", "true or false"], ["JSON", "JSON"], ["BYTEA", "file"], ["TIMESTAMP", "date and time"], ["INT", "whole number"],
+  ["DOUBLE", "number"], ["NUMERIC", "number"], ["REAL", "number"]];
+const PAGE = 100, MOST = 1000;   // rows at a time, and the most the API gives
+const backLink = document.referrer.startsWith(location.origin) ? menuLink("/", "Back to the ops app", "left", false) : "";   // only the ops app links here
+
+let tables = [];       // name, columns, key and number of rows, from /api/db/tables
+let table = null;      // the one that is open
+let sort = "", desc = false, limit = PAGE;
+let seen = {};         // key → how the row looked last time, so that a change can light up
+let seenAs = "";       // the table, search and order that "seen" belongs to
+let panel = null;      // the row in the panel: { address, name, key, row, before }. A new row has no key
+let turn = 0;          // counts questions, so a slow answer to an earlier one is ignored
+
+const kindOf = c => (KINDS.find(([type]) => c.type.includes(type)) || ["", "text"])[1];
+const isNumber = c => kindOf(c).includes("number");
+const isLong = c => kindOf(c) === "JSON" || c.type === "TEXT";
+const locked = c => kindOf(c) === "file" || c.name === "password_hash";
+const canAdd = t => !t.columns.some(c => locked(c) && !c.nullable && !c.default);
+const keyOf = row => table.pk.map(k => row[k]);
+const rowAddress = (name, key) => `#row/${[name, ...key].map(encodeURIComponent).join("/")}`;
+const accountMenu = () => "";
+
+// ---------- pages ----------
+async function route() {
+  if (!me || !(await leavePanel())) return;
+  const [page, name, ...key] = location.hash.slice(1).split("/").map(decodeURIComponent);
+  const now = !databasePage ? "closed" : page === "sql" || page === "check" ? page : "table";
+  ["table", "sql", "check", "closed"].forEach(v => { $(`view-${v}`).hidden = v !== now; });
+  openMenu(false);
+  if (now === "closed") {
+    draw($("nav"), backLink);
+    return draw($("view-closed"), `<div class="empty">${tile("lock")}<b>Only the ops lead can open the database</b>You are logged in as ${esc(me)}.<button class="btn quiet s" onclick="logout()">Log in as someone else</button></div>`);
+  }
+  try { await loadTables(); } catch (e) {
+    if (now === "table" && !table) draw($("grid"), problem(e.message));
+    return;
+  }
+  if (now === "table") {
+    openTable(tables.find(t => t.name === name) || tables[0]);
+    if (page === "row" && key.length && !panel) openPanel(key);
+    if (page === "add" && canAdd(table) && !panel) openPanel(null);
+  }
+  if (now === "sql") $("sql").focus();
+  if (now === "check") runCheck();
+  document.title = `${{ table: table && table.name, sql: "Run SQL", check: "Demo data check" }[now]} | ClaimDesk Database`;
+  renderNav();
 }
 
 async function loadTables() {
-  const d = await api("/api/db/tables");
-  tables = d.tables;
-  $("path").textContent = d.db_file;
-  $("tables").innerHTML = tables.map(t =>
-    `<button class="tbl ${t.name === current ? "on" : ""}" onclick="pick('${t.name}')"><span>${t.name}</span><span class="n">${t.count}</span></button>`).join("");
+  const order = Object.keys(ABOUT), place = t => (order.includes(t.name) ? order.indexOf(t.name) : order.length);
+  const d = await api("/db/tables");
+  tables = d.tables.sort((a, b) => place(a) - place(b));
+  tables.forEach(t => t.columns.sort((a, b) => isLong(a) - isLong(b)));   // short values first, long texts and JSON after them
+  if (table) table = tables.find(t => t.name === table.name) || null;
+  $("where").textContent = d.db_file.replace("postgresql://", "");
+  renderNav();
 }
 
-function pick(name) { current = name; snapshot = {}; $("search").value = ""; loadTables(); loadRows(true); }
-
-const rowKey = (row, pk) => pk.map(k => row[k]).join("|") || JSON.stringify(row);
-
-async function loadRows(first = false) {
-  if (editing) return;
-  try {
-    const d = await api(`/api/db/table/${current}?q=${encodeURIComponent($("search").value)}`);
-    meta = tables.find(t => t.name === current) || { columns: d.columns.map(n => ({ name: n, type: "" })), pk: d.pk };
-    $("t-name").textContent = current;
-    $("t-count").textContent = `${d.total} row${d.total === 1 ? "" : "s"}${d.total > d.rows.length ? ` (showing ${d.rows.length})` : ""}`;
-    const prev = snapshot; snapshot = {};
-    $("grid").innerHTML = `<table><thead><tr><th></th>${d.columns.map(c => `<th>${d.pk.includes(c) ? '<span class="pk">🔑 </span>' : ""}${c}</th>`).join("")}</tr></thead><tbody>${
-      d.rows.map((row, i) => {
-        const key = rowKey(row, d.pk), json = JSON.stringify(row);
-        snapshot[key] = json;
-        const changed = !first && prev[key] !== json;  // new or modified since last refresh
-        return `<tr data-i="${i}" class="${changed ? "flash" : ""}"><td><button class="del" title="Delete row" onclick="delRow(${i})">🗑</button></td>${
-          d.columns.map(c => row[c] === null ? `<td class="cell null" data-c="${c}">NULL</td>` : `<td class="cell" data-c="${c}" title="${esc(row[c])}">${esc(row[c])}</td>`).join("")}</tr>`;
-      }).join("") || `<tr><td colspan="${d.columns.length + 1}" class="hint">No rows</td></tr>`}</tbody></table>`;
-    $("grid")._rows = d.rows;
-    if (first) buildAddRow(d.columns);
-    loadTables();
-  } catch (e) { $("msg").textContent = "⚠ " + e.message; }
+function renderNav() {
+  const on = v => !$(`view-${v}`).hidden;
+  draw($("nav"), tables.map(t => menuLink(`#table/${t.name}`, esc(t.name), (ABOUT[t.name] || ["table"])[0], on("table") && table && t.name === table.name,
+    `<span class="count">${t.count.toLocaleString("en-IN")}</span>`)).join("")
+    + "<hr>" + menuLink("#sql", "Run SQL", "terminal", on("sql")) + menuLink("#check", "Demo data check", "approved", on("check"))
+    + (backLink && "<hr>" + backLink));
 }
 
-function coerce(col, raw) {
-  const t = (meta.columns.find(c => c.name === col) || {}).type.toUpperCase();
-  if (raw.trim().toUpperCase() === "NULL") return null;
-  if (t.includes("INT") || t.includes("BOOL")) { const n = Number(raw); if (!Number.isNaN(n) && raw.trim() !== "") return n; }
-  if (t.includes("FLOAT") || t.includes("REAL")) { const n = Number(raw); if (!Number.isNaN(n)) return n; }
-  return raw;
+/** New claims, changed rows and the counts in the menu show up by themselves. */
+async function refresh() {
+  try { await loadTables(); } catch { return; }   // the banner or the login window says why
+  if (table && !$("view-table").hidden) await loadRows();
+  if (panel && panel.key && !Object.keys(typed()).length) updatePanel();
 }
 
-$("grid").addEventListener("dblclick", e => {
-  const td = e.target.closest("td.cell");
-  if (!td || editing) return;
-  editing = true;
-  const tr = td.parentElement, row = $("grid")._rows[+tr.dataset.i], col = td.dataset.c;
-  td.contentEditable = "true"; td.textContent = row[col] === null ? "" : row[col]; td.focus();
-  document.getSelection().selectAllChildren(td);
-  const done = async save => {
-    td.contentEditable = "false"; editing = false;
-    td.onkeydown = td.onblur = null;
-    if (save) {
-      const value = coerce(col, td.textContent);
-      const pk = Object.fromEntries(meta.pk.map(k => [k, row[k]]));
-      try { await api(`/api/db/table/${current}/update`, { pk, values: { [col]: value } }); $("msg").textContent = `✓ ${current}.${col} saved for ${Object.values(pk).join(", ")}`; }
-      catch (err) { $("msg").textContent = "⚠ " + err.message; }
-    }
-    loadRows();
-  };
-  td.onkeydown = ev => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); done(true); } if (ev.key === "Escape") done(false); };
-  td.onblur = () => done(true);
+// ---------- one table ----------
+function openTable(t) {
+  if (!table || table.name !== t.name) {
+    table = t;
+    limit = PAGE;
+    // newest first where the key is a running number, and for claims; else in the order of the key
+    [sort, desc] = t.name === "claims" ? ["created_at", true] : [t.pk[0] || "", t.pk.length > 0 && isNumber(t.columns.find(c => c.name === t.pk[0]))];
+    $("search").value = "";
+    $("t-name").textContent = t.name;
+    $("t-about").textContent = (ABOUT[t.name] || ["", ""])[1];
+    $("t-count").textContent = "";
+    $("add").href = `#add/${t.name}`;
+    $("add").hidden = !canAdd(t);
+    draw($("grid"), "");
+    $("grid").scrollTo(0, 0);
+  }
+  loadRows();
+}
+
+async function loadRows() {
+  const q = $("search").value.trim(), asked = ++turn, as = JSON.stringify([table.name, q, sort, desc, limit]);
+  let d;
+  try { d = await api(`/db/table/${table.name}?${new URLSearchParams({ q, sort, desc, limit, brief: true })}`); } catch (e) {
+    if (asked === turn && !$("grid").querySelector("table")) draw($("grid"), problem(e.message));
+    return;
+  }
+  if (asked !== turn) return;   // another table, search or order was asked for meanwhile
+  const now = {}, rows = d.rows.map(row => {
+    const key = keyOf(row);
+    now[key.join("/")] = JSON.stringify(row);
+    return `<tr ${key.length ? `data-to="${esc(rowAddress(table.name, key))}"` : ""}>${table.columns.map(c => cell(c, row)).join("")}</tr>`;
+  });
+  draw($("grid"), rows.length ? `<table><thead><tr>${table.columns.map(heading).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`
+    : `<div class="empty">${tile("table")}<b>${q ? `Nothing in ${esc(table.name)} matches “${esc(q)}”` : "This table is empty"}</b></div>`);
+  if (as === seenAs) {   // same question as last time: light up what is new
+    const body = $("grid").querySelector("tbody");
+    Object.keys(now).forEach((k, i) => { if (seen[k] !== now[k]) body.rows[i].classList.add("new"); });
+  }
+  [seen, seenAs] = [now, as];
+  $("t-count").textContent = !rows.length ? "" : (d.total > rows.length ? `${rows.length.toLocaleString("en-IN")} of ${d.total.toLocaleString("en-IN")} rows` : plural(d.total, "row"))
+    + (q ? ` with “${q}”` : "") + (d.total > MOST && limit >= MOST ? ". Search to find the others" : "");
+  $("more").hidden = d.total <= rows.length || limit >= MOST;
+}
+
+function heading(c) {
+  const on = c.name === sort;
+  return `<th class="${isNumber(c) && c.name !== table.pk[0] ? "n" : ""}" ${on ? `aria-sort="${desc ? "descending" : "ascending"}"` : ""}><button data-sort="${esc(c.name)}">${esc(c.name)}${on ? icon(desc ? "down" : "up") : ""}</button></th>`;
+}
+
+function cell(c, row) {
+  const v = row[c.name];
+  if (c.name === table.pk[0]) return `<td><a href="${esc(rowAddress(table.name, keyOf(row)))}">${esc(v)}</a></td>`;
+  if (v === null) return `<td class="none">NULL</td>`;
+  return `<td class="${isNumber(c) ? "n" : ""}" ${String(v).length > 40 ? `title="${esc(v)}"` : ""}>${esc(v)}</td>`;
+}
+
+$("grid").addEventListener("click", async e => {
+  const by = e.target.closest("[data-sort]"), tr = e.target.closest("[data-to]");
+  if (by) {
+    [sort, desc] = [by.dataset.sort, by.dataset.sort === sort ? !desc : false];
+    await loadRows();
+    $("grid").querySelector(`[data-sort="${CSS.escape(sort)}"]`)?.focus();
+  } else if (tr && !e.target.closest("a") && !String(getSelection())) location.hash = tr.dataset.to;   // selecting text to copy it doesn't open the row
 });
 
-async function delRow(i) {
-  const row = $("grid")._rows[i];
-  const pk = Object.fromEntries(meta.pk.map(k => [k, row[k]]));
-  if (!confirm(`Delete ${current} row ${Object.values(pk).join(", ")}?${current === "claims" ? "\nIts audit-trail events are deleted too." : ""}`)) return;
-  try { await api(`/api/db/table/${current}/delete`, { pk }); $("msg").textContent = "✓ deleted"; loadRows(); }
-  catch (e) { $("msg").textContent = "⚠ " + e.message; }
+function searchSoon() {
+  clearTimeout(searchSoon.timer);
+  searchSoon.timer = setTimeout(() => { limit = PAGE; loadRows(); }, 250);
+}
+function showMore() { limit = Math.min(limit + 4 * PAGE, MOST); loadRows(); }
+
+// ---------- one row ----------
+async function openPanel(key) {
+  const address = location.hash, name = table.name;
+  let row = null;
+  if (key) {
+    try { row = await loadRow(name, key); } catch (e) {
+      if (location.hash === address) history.replaceState(null, "", `#table/${name}`);
+      return toast(e.message, "alert");
+    }
+    if (location.hash !== address || panel) return;   // already somewhere else
+  }
+  panel = { address, name, key, row };
+  renderPanel();
+  $("row").showModal();
+  if (!key) $("row-fields").querySelector("[data-c]").focus();
 }
 
-function buildAddRow(cols) {
-  $("addrow").innerHTML = cols.map(c => `<label>${c}<input data-c="${c}" placeholder="${(meta.columns.find(x => x.name === c) || {}).type || ""}"></label>`).join("");
+const loadRow = (name, key) => api(`/db/table/${name}/row?${new URLSearchParams(key.map(k => ["key", k]))}`);
+
+/** The open row changed in the database, and nothing was typed here: show it as it is now. */
+async function updatePanel() {
+  const p = panel;
+  let row;
+  try { row = await loadRow(p.name, p.key); } catch { return; }
+  if (p !== panel || JSON.stringify(row) === JSON.stringify(p.row) || Object.keys(typed()).length) return;
+  p.row = row;
+  renderPanel();
 }
 
-async function insertRow() {
-  const values = {};
-  document.querySelectorAll("#addrow input").forEach(i => { if (i.value !== "") values[i.dataset.c] = coerce(i.dataset.c, i.value); });
-  try { await api(`/api/db/table/${current}/insert`, { values }); $("msg").textContent = "✓ row inserted"; document.querySelectorAll("#addrow input").forEach(i => (i.value = "")); loadRows(); }
-  catch (e) { $("msg").textContent = "⚠ " + e.message; }
+function renderPanel() {
+  const { key, row } = panel;
+  $("row-table").textContent = table.name;
+  $("row-title").textContent = !key ? "New row" : /^\d+$/.test(key.join()) ? `Row ${key}` : key.join(" / ");
+  $("row-delete").hidden = !key;
+  $("row-save").textContent = key ? "Save" : "Add the row";
+  $("row-err").textContent = "";
+  panel.before = {};
+  $("row-fields").innerHTML = table.columns.filter(c => !key || !table.pk.includes(c.name)).map(c => field(c, row)).join("");
+  $("row-fields").scrollTop = 0;
+  edited();
 }
 
-function ex(sql) { $("sql").value = sql; runSql(); }
+/** One column of the row: its name, its kind, and a field that fits. */
+function field(c, row) {
+  const id = `f-${c.name}`, kind = kindOf(c), v = row ? row[c.name] : "", none = v === null, must = !row && !c.nullable && !c.default;
+  const top = (hint, more = "") => `<div class="field"><div class="field-top">${locked(c) ? `<b>${esc(c.name)}</b>` : `<label for="${id}">${esc(c.name)}</label>`}<small>${hint}</small>${more}</div>`;
+  if (locked(c)) {
+    return `${top("")}<p class="muted">${!row ? "Can't be filled in here." : kind === "file" ? `${cap(esc(v).replace(/&lt;|&gt;/g, ""))}. Files can't be changed here.` : "Hidden. Passwords can't be seen or changed here."}</p></div>`;
+  }
+  const text = none ? "" : kind === "JSON" && v !== "" ? JSON.stringify(JSON.parse(v), null, 2) : String(v);
+  panel.before[c.name] = { text, none };
+  const hint = [kind !== "text" && kind, !row && (must ? "required" : c.default ? "can be left to the database" : "can be empty")].filter(Boolean).join(", ");
+  const other = POINTS_TO[c.name], link = row && v && other && other !== table.name ? `<a class="link small" href="${esc(rowAddress(other, [v]))}">Open in ${other}</a>` : "";
+  if (kind === "true or false") {
+    const options = [...(row && !c.nullable ? [] : [["", row ? "NULL" : must ? "Choose" : ""]]), ["true", "true"], ["false", "false"]];
+    return `${top(hint)}<select id="${id}" data-c="${esc(c.name)}" ${must ? "required" : ""} ${none ? 'data-none="1"' : ""}>${options.map(([value, name]) => `<option value="${value}" ${value === text ? "selected" : ""}>${name}</option>`).join("")}</select></div>`;
+  }
+  const nul = row && c.nullable ? `<button type="button" class="null" aria-pressed="${none}" onclick="toggleNull('${esc(c.name)}')" title="No value at all, which is not the same as an empty text">NULL</button>` : "";
+  const same = `id="${id}" data-c="${esc(c.name)}" ${none ? 'data-none="1" placeholder="NULL"' : ""} ${must ? "required" : ""} spellcheck="false" autocomplete="off"`;
+  const long = isLong(c) || text.length > 60 || text.includes("\n");
+  return top(hint, link + nul) + (long
+    ? `<textarea ${same} class="${kind === "JSON" ? "mono" : ""}" rows="${Math.min(12, Math.max(1, text.split("\n").length, Math.ceil(text.length / 56)))}">${esc(text)}</textarea>`
+    : `<input ${same} ${isNumber(c) ? 'inputmode="numeric"' : ""} value="${esc(text)}" />`) + "</div>";
+}
+
+function setNone(el, yes) {
+  el.dataset.none = yes ? "1" : "";
+  if (el.tagName === "SELECT") return;
+  el.placeholder = yes ? "NULL" : "";
+  el.closest(".field").querySelector(".null")?.setAttribute("aria-pressed", yes);
+}
+
+function toggleNull(name) {
+  const el = $(`f-${name}`), yes = el.dataset.none !== "1";
+  if (yes) el.dataset.kept = el.value;
+  el.value = yes ? "" : el.dataset.kept || panel.before[name].text;
+  setNone(el, yes);
+  edited();
+  if (!yes) el.focus();
+}
+
+/** Something was typed. Only a text can be empty without being NULL. */
+function edited(ev) {
+  const el = ev && ev.target, c = el && el.dataset.c && table.columns.find(c => c.name === el.dataset.c);
+  if (c && panel.key) setNone(el, el.value === "" && c.nullable && kindOf(c) !== "text");
+  $("row-save").disabled = panel.key ? !Object.keys(typed()).length : false;
+}
+
+/** What is different from the row as it was: column → new value. For a new row, everything that is filled in. */
+function typed() {
+  const out = {};
+  $("row-fields").querySelectorAll("[data-c]").forEach(el => {
+    const was = panel.before[el.dataset.c], none = el.dataset.none === "1";
+    if (panel.key ? none !== was.none || (!none && el.value !== was.text) : el.value !== "") out[el.dataset.c] = none ? null : el.value;
+  });
+  return out;
+}
+
+async function savePanel(ev) {
+  ev.preventDefault();
+  const { name, key } = panel, values = typed(), pk = key && Object.fromEntries(table.pk.map((k, i) => [k, key[i]]));
+  if (key && !Object.keys(values).length) return;
+  $("row-err").textContent = "";
+  $("row-save").disabled = true;
+  try {
+    const done = await api(`/db/table/${name}/${key ? "update" : "insert"}`, key ? { pk, values } : { values });
+    if (done.updated === 0) throw new Error("This row doesn't exist any more.");
+    shutPanel();
+    toast(key ? `${$("row-title").textContent} saved` : `The row is in ${name}`);
+    refresh();
+  } catch (e) {
+    $("row-err").textContent = e.message;
+    $("row-save").disabled = false;
+  }
+}
+
+async function deleteRow() {
+  const { name, key } = panel, title = $("row-title").textContent;
+  const yes = await ask({ title: `Delete ${title} from ${name}?`, ok: "Delete", cancel: "Keep it",
+    text: `${name === "claims" ? "Its history, its messages and its files are deleted with it. " : ""}This can't be undone.` });
+  if (!yes) return;
+  try {
+    await api(`/db/table/${name}/delete`, { pk: Object.fromEntries(table.pk.map((k, i) => [k, key[i]])) });
+    shutPanel();
+    toast(`${title} deleted`);
+    refresh();
+  } catch (e) { $("row-err").textContent = e.message; }
+}
+
+function shutPanel() {
+  const { address, name } = panel;
+  panel = null;
+  $("row").close();
+  if (location.hash === address) history.replaceState(null, "", `#table/${name}`);
+}
+
+/** The address moved on while the panel is open: close it. With something typed in it, ask first; gives false when it stays. */
+async function leavePanel(close = false) {
+  if (!panel || (!close && location.hash === panel.address)) return true;
+  if (Object.keys(typed()).length && !(await ask({ title: "Drop your changes?", text: "What you typed here is not saved yet.", ok: "Drop them", cancel: "Keep editing" }))) {
+    if (panel) history.replaceState(null, "", panel.address);
+    return false;
+  }
+  if (panel) shutPanel();
+  return true;
+}
+const closePanel = () => leavePanel(true);
+$("row").addEventListener("cancel", e => { e.preventDefault(); closePanel(); });
+$("row").addEventListener("click", e => { if (e.target === $("row")) closePanel(); });   // beside the panel
+$("row").addEventListener("close", () => { if (panel) shutPanel(); });
+
+// ---------- SQL ----------
+const EXAMPLES = {
+  "Needs a decision": `SELECT claim_id, policy_no, status, engine_reason
+FROM claims
+WHERE status IN ('NEW', 'MANUAL_REVIEW', 'SENIOR_REVIEW', 'REJECT_RECOMMENDED')
+ORDER BY status_updated_at`,
+  "Latest claims": `SELECT c.claim_id, p.holder_first_name, p.make_model, c.status, c.reported_at
+FROM claims c JOIN policies p USING (policy_no)
+ORDER BY c.reported_at DESC
+LIMIT 10`,
+  "Latest history": `SELECT at, claim_id, actor, action, from_status, to_status, note
+FROM claim_events
+ORDER BY id DESC
+LIMIT 20`,
+  "Claims per status": `SELECT status, count(*) AS claims
+FROM claims
+GROUP BY status
+ORDER BY claims DESC`,
+};
+$("examples").outerHTML = Object.keys(EXAMPLES).map(name => `<button class="btn quiet s" onclick="example('${name}')">${name}</button>`).join("");
+$("sql-keys").textContent = navigator.platform.startsWith("Mac") ? "or press ⌘ Enter" : "or press Ctrl Enter";
+$("sql").addEventListener("keydown", e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); runSql(); } });
+
+function example(name) { $("sql").value = EXAMPLES[name]; runSql(); }
+
 async function runSql() {
-  $("sql-msg").textContent = ""; $("sql-out").innerHTML = "";
+  const sql = $("sql").value.trim();
+  $("sql-err").textContent = $("sql-count").textContent = "";
+  draw($("sql-out"), "");
+  if (!sql) { $("sql-err").textContent = "Write a statement first, or pick an example."; return; }
+  $("sql-btn").disabled = true;
   try {
-    const d = await api("/api/db/sql", { sql: $("sql").value });
-    if (d.rows) {
-      $("sql-msg").textContent = `${d.rows.length} row(s)`;
-      $("sql-out").innerHTML = `<table><thead><tr>${d.columns.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${
-        d.rows.map(r => `<tr>${d.columns.map(c => r[c] === null ? `<td class="null">NULL</td>` : `<td title="${esc(r[c])}">${esc(r[c])}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
-    } else { $("sql-msg").textContent = `✓ ${d.rowcount} row(s) changed`; loadRows(); }
-  } catch (e) { $("sql-msg").textContent = "⚠ " + e.message; }
+    const d = await api("/db/sql", { sql });
+    if (!d.rows) {
+      $("sql-count").textContent = d.rowcount < 0 ? "Done." : `${plural(d.rowcount, "row")} changed.`;
+      return loadTables();
+    }
+    const shown = v => (v === null ? `<td class="none">NULL</td>` : `<td class="${typeof v === "number" ? "n" : ""}" ${String(v).length > 40 ? `title="${esc(v)}"` : ""}>${esc(v)}</td>`);
+    draw($("sql-out"), d.rows.length ? `<table><thead><tr>${d.columns.map(c => `<th class="${typeof d.rows[0][c] === "number" ? "n" : ""}">${esc(c)}</th>`).join("")}</tr></thead><tbody>${
+      d.rows.map(r => `<tr>${d.columns.map(c => shown(r[c])).join("")}</tr>`).join("")}</tbody></table>` : "");
+    $("sql-count").textContent = d.rows.length === MOST ? "The first 1,000 rows." : plural(d.rows.length, "row");
+  } catch (e) { $("sql-err").textContent = e.message; } finally { $("sql-btn").disabled = false; }
 }
 
-async function dataCheck() {
-  try {
-    const d = await api("/api/db/data-check");
-    $("checks").innerHTML = d.checks.map(c => `<div class="check"><b>${c.file}</b> → ${c.table}<br>
-      ${c.ok ? `<span class="ok">✓ all ${c.in_file} records match</span>` : `<span class="bad">${c.missing.length} missing · ${c.changed.length} changed</span>`}
-      <span class="hint">· ${c.in_db} rows in DB</span>
-      ${c.missing.length ? `<div class="hint">missing: ${c.missing.join(", ")}</div>` : ""}
-      ${c.changed.map(x => `<div class="hint">${x.id}: ${esc(x.diffs.join("; "))}</div>`).join("")}</div>`).join("");
-  } catch (e) { $("checks").innerHTML = `<p class="msg">⚠ ${esc(e.message)}</p>`; }
+// ---------- data check ----------
+async function runCheck() {
+  let d;
+  try { d = await api("/db/data-check"); } catch (e) { return draw($("checks"), problem(e.message)); }
+  draw($("checks"), d.checks.map(c => {
+    const said = c.ok ? `All ${c.in_file} ${c.table} in it are in the database, unchanged.${c.in_db > c.in_file ? ` The database has ${c.in_db - c.in_file} more.` : ""}`
+      : [c.missing.length && `${andList(c.missing.map(esc))} ${c.missing.length === 1 ? "is" : "are"} missing from the database.`,
+        c.changed.length && `${andList(c.changed.map(x => esc(x.id)))} ${c.changed.length === 1 ? "is" : "are"} different.`].filter(Boolean).join(" ");
+    const lines = c.changed.flatMap(x => x.diffs.map(v => `<tr><td><a class="link" href="${esc(rowAddress(c.table, [x.id]))}">${esc(x.id)}</a></td><td>${esc(v.column)}</td><td>${esc(v.file)}</td><td><b>${esc(v.db)}</b></td></tr>`));
+    return `<div class="check">${tile(c.ok ? "check" : "alert")}<div><b>${esc(c.file)}</b>${said}</div>${
+      lines.length ? `<div><table><thead><tr><th>Row</th><th>Column</th><th>File</th><th>Database</th></tr></thead><tbody>${lines.join("")}</tbody></table></div>` : ""}</div>`;
+  }).join(""));
 }
 
-let t; function debouncedLoad() { clearTimeout(t); t = setTimeout(() => loadRows(true), 250); }
-$("live").onclick = () => { live = !live; $("live").classList.toggle("on", live); $("live-txt").textContent = live ? "Live · refreshing every 3s" : "Paused · click to resume"; };
-setInterval(() => { if (live) loadRows(); }, 3000);
-
-loadTables().then(() => loadRows(true));
-dataCheck();
-</script>
+// ---------- start ----------
+startDesk("With the ops lead's account.");
+setInterval(() => databasePage && $("live").checked && document.visibilityState === "visible" && !$("login").open && refresh(), 3000);
+  </script>
 </body>
 </html>

@@ -1,3 +1,12 @@
-fastapi
-uvicorn
-sqlalchemy
+# Runtime packages, pinned. Test and lint tools are in requirements-dev.txt.
+alembic==1.20.1
+argon2-cffi==25.1.0
+certifi==2026.11.20
+fastapi==0.168.1
+gunicorn==27.0.1
+psycopg[binary]==3.3.10
+PyJWT==2.15.1
+python-multipart==0.0.34
+SQLAlchemy==2.1.10
+uvicorn==0.58.0
+uvicorn-worker==0.4.0

@@ -1,0 +1,113 @@
+{
+  "_about": "Ours, not part of the data kit: the customer account behind each policy holder of policies.json. Seeded on start and on every reset. Every seeded customer's password is SEED_USER_PASSWORD from .env (123 while developing). Emails and names are made up.",
+  "customers": [
+    {
+      "customer_id": "CU-0001",
+      "name": "Arjun",
+      "email": "arjun@gmail.com",
+      "phone": null,
+      "policies": [
+        "MP-1001"
+      ]
+    },
+    {
+      "customer_id": "CU-0002",
+      "name": "Sneha",
+      "email": "sneha@gmail.com",
+      "phone": null,
+      "policies": [
+        "MP-1002"
+      ]
+    },
+    {
+      "customer_id": "CU-0003",
+      "name": "Imran",
+      "email": "imran@gmail.com",
+      "phone": null,
+      "policies": [
+        "MP-1003"
+      ]
+    },
+    {
+      "customer_id": "CU-0004",
+      "name": "Kavya",
+      "email": "kavya@gmail.com",
+      "phone": null,
+      "policies": [
+        "MP-1004"
+      ]
+    },
+    {
+      "customer_id": "CU-0005",
+      "name": "Rohit",
+      "email": "rohit@gmail.com",
+      "phone": null,
+      "policies": [
+        "MP-1005"
+      ]
+    },
+    {
+      "customer_id": "CU-0006",
+      "name": "Neha",
+      "email": "neha@gmail.com",
+      "phone": null,
+      "policies": [
+        "MP-1006"
+      ]
+    },
+    {
+      "customer_id": "CU-0007",
+      "name": "Vikram",
+      "email": "vikram@gmail.com",
+      "phone": null,
+      "policies": [
+        "MP-1007"
+      ]
+    },
+    {
+      "customer_id": "CU-0008",
+      "name": "Priyanka",
+      "email": "priyanka@gmail.com",
+      "phone": null,
+      "policies": [
+        "MP-1008"
+      ]
+    },
+    {
+      "customer_id": "CU-0009",
+      "name": "Sameer",
+      "email": "sameer@gmail.com",
+      "phone": null,
+      "policies": [
+        "MP-1009"
+      ]
+    },
+    {
+      "customer_id": "CU-0010",
+      "name": "Ayesha",
+      "email": "ayesha@gmail.com",
+      "phone": null,
+      "policies": [
+        "MP-1010"
+      ]
+    },
+    {
+      "customer_id": "CU-0011",
+      "name": "Manoj",
+      "email": "manoj@gmail.com",
+      "phone": null,
+      "policies": [
+        "MP-1011"
+      ]
+    },
+    {
+      "customer_id": "CU-0012",
+      "name": "Divya",
+      "email": "divya@gmail.com",
+      "phone": null,
+      "policies": [
+        "MP-1012"
+      ]
+    }
+  ]
+}

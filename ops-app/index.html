@@ -2,120 +2,181 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ClaimDesk Ops — Claims queue</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#8E1EA2" />
+  <title>ClaimDesk Ops</title>
+  <link rel="icon" type="image/svg+xml" href="shared/logo.svg" />
+  <link rel="stylesheet" href="shared/theme.css" />
+  <link rel="stylesheet" href="shared/desk.css" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="#" onclick="show('home');return false;">ClaimDesk <small>Ops</small></a>
-    <nav>
-      <button id="nav-home" class="active" onclick="show('home')">Home</button>
-      <button id="nav-queue" onclick="show('queue')">Claims queue</button>
-      <button id="nav-log" onclick="show('log')">Audit log</button>
-      <button id="nav-copilot" onclick="show('copilot')">✨ Copilot log</button>
-    </nav>
-    <div class="who">
-      <button class="who-chip" id="who-chip" onclick="show('home')" title="Switch surveyor"></button>
-      <button class="btn-reset" onclick="resetDb()" title="Restore the original data kit (removes every other claim)">Reset DB</button>
-    </div>
+  <!-- small screens only: the menu slides in from here -->
+  <header class="bar">
+    <button class="icon-btn" onclick="openMenu(true)" aria-label="Open the menu" aria-controls="side"><i data-i="menu"></i></button>
+    <a class="logo" href="#overview"><i data-i="logo"></i>ClaimDesk <small>Ops</small></a>
   </header>
 
-  <!-- ===================== HOME ===================== -->
-  <section id="view-home" class="view home">
-    <h1 class="quote-1">Claim 200 of the day shouldn't feel like claim 200 😮‍💨</h1>
-    <h2 class="quote-2">Lucky for you, the queue sorts itself ☕</h2>
-    <p class="hero-sub">Every claim arrives ranked by priority, with the engine's verdict, the payout and its SLA clock. You make the call — we did the digging.</p>
-
-    <div class="home-grid">
-      <div class="signin">
-        <h3>Who's working the queue today?</h3>
-        <div class="people" id="people"></div>
-        <p class="role-note" id="role-note"></p>
-        <button class="btn btn-wide" onclick="show('queue')">Open the queue →</button>
-      </div>
-      <div class="stats" id="stats"></div>
+  <aside class="side" id="side">
+    <div class="side-top">
+      <a class="logo" href="#overview"><i data-i="logo"></i>ClaimDesk <small>Ops</small></a>
+      <button class="icon-btn" onclick="openMenu(false)" aria-label="Close the menu"><i data-i="x"></i></button>
     </div>
-  </section>
+    <nav id="nav" aria-label="Main"></nav>
+    <div id="me"></div>
+  </aside>
+  <div class="shade" onclick="openMenu(false)"></div>
 
-  <!-- ===================== QUEUE ===================== -->
-  <section id="view-queue" class="view wide hidden">
-    <div id="viewonly-banner" class="viewonly hidden"></div>
-    <div id="queue-view">
-      <div class="queue-head">
-        <h1>Claims queue</h1>
-        <div class="tools">
-          <input id="search" placeholder="Search claim, policy, name, car…" oninput="renderTable()" />
-          <select id="type-filter" onchange="renderTable()" title="Claim type">
-            <option value="">All types</option>
-            <option value="accident">Accident</option><option value="theft">Theft</option>
-            <option value="flood">Flood</option><option value="glass">Glass</option><option value="fire">Fire</option>
-          </select>
-          <select id="sort" onchange="renderTable()" title="Sort">
-            <option value="priority">Sort: priority</option>
-            <option value="sla">Sort: SLA time left</option>
-            <option value="payout">Sort: payout, high → low</option>
-            <option value="newest">Sort: newest first</option>
-          </select>
+  <main id="main" tabindex="-1">
+    <!-- ===================== OVERVIEW ===================== -->
+    <section id="view-overview" hidden>
+      <div class="hello">
+        <div>
+          <h1 id="hello"></h1>
+          <p class="lead" id="hello-text">Loading the queue…</p>
+        </div>
+        <span id="hello-go"></span>
+      </div>
+      <div class="over">
+        <div>
+          <h2>Up next</h2>
+          <div id="up-next"></div>
+        </div>
+        <div class="ranking">
+          <h2>What comes first</h2>
+          <ol id="ranks"></ol>
+          <p class="hint">A claim goes in the first group that fits. Inside a group, the one with the least time left comes first, then the bigger payout.</p>
         </div>
       </div>
+    </section>
 
-      <div class="lanes" id="lanes"></div>
+    <!-- ===================== CLAIMS ===================== -->
+    <section id="view-claims" hidden>
+      <h1 id="list-title"></h1>
+      <p class="lead" id="list-sub"></p>
+      <div class="tools">
+        <div class="search"><i data-i="search"></i><input id="search" type="search" placeholder="Name, car, claim or policy" aria-label="Search" oninput="renderList()" /></div>
+        <select id="kind" aria-label="Kind of claim" onchange="renderList()"></select>
+        <select id="state" aria-label="Status" onchange="renderList()"></select>
+        <select id="sort" aria-label="Order" onchange="renderList()">
+          <option value="rank">Most urgent first</option>
+          <option value="time">Least time left first</option>
+          <option value="payout">Biggest payout first</option>
+          <option value="newest">Newest first</option>
+        </select>
+      </div>
+      <div id="list"></div>
+    </section>
 
-      <details class="rank-legend" id="rank-legend">
-        <summary>How we rank the queue <span class="muted">— first match wins, top to bottom</span></summary>
-        <table class="legend-table">
-          <thead><tr><th>Priority</th><th>A claim lands here when…</th><th>Why it comes first</th></tr></thead>
-          <tbody>
-            <tr><td><span class="pbadge p1">P1</span> <b>Overdue</b></td><td>It's in review (new, manual, senior or reject-recommended) for more than <b>48 hours</b>.</td><td>We've broken our promise to the customer and the ops lead has been alerted (SLA rule S3).</td></tr>
-            <tr><td><span class="pbadge p2">P2</span> <b>Due soon</b></td><td>It's in review and breaches the 48-hour SLA within <b>12 hours</b>.</td><td>Clear it now and it never becomes P1.</td></tr>
-            <tr><td><span class="pbadge p3">P3</span> <b>High stakes</b></td><td>Senior review: <b>theft</b>, total-loss candidate (estimate &gt; 75% of IDV) or payout <b>&gt; ₹1,00,000</b> (rule R4).</td><td>The most money at stake, and a senior must sign off.</td></tr>
-            <tr><td><span class="pbadge p4">P4</span> <b>Risk check</b></td><td>The engine recommends <b>rejection</b> (R1/R2), or there's a fraud signal: early claim, late intimation, possible duplicate (R5).</td><td>Never auto-rejected: a person must confirm with a written reason before the customer hears anything.</td></tr>
-            <tr><td><span class="pbadge p5">P5</span> <b>Ready to decide</b></td><td>Manual review with no danger flags — including garage <b>quotations to price</b>.</td><td>Usually quick: price it or approve it and move on.</td></tr>
-            <tr><td><span class="pbadge p6">P6</span> <b>Waiting on customer</b></td><td>Documents pending or the customer is deciding on the no-claim-bonus advice.</td><td>Nothing for us to do yet — reminders and auto-close run on their own (S1/S2).</td></tr>
-          </tbody>
-        </table>
-        <p class="muted legend-foot">Inside a priority: least SLA time left first, then the biggest payout. Approved, settled and closed claims have no priority — they live in their own tabs.</p>
-      </details>
+    <!-- ===================== ONE CLAIM (claim.js) ===================== -->
+    <section id="view-claim" hidden>
+      <div id="claim-head"></div>
+      <div class="work" id="work">
+        <div class="work-main">
+          <nav class="tabs" id="claim-tabs" aria-label="Parts of this claim"></nav>
+          <div id="tab-facts"></div>
+          <div id="tab-copilot" hidden></div>
+          <div id="tab-history" hidden></div>
+        </div>
+        <aside class="step" aria-label="Next step">
+          <div id="step"></div>
+          <div id="step-copilot"></div>
+        </aside>
+      </div>
+      <div id="price" hidden></div>
+    </section>
 
-      <div class="tabs" id="tabs"></div>
-      <div id="table-wrap"></div>
+    <!-- ===================== ACTIVITY ===================== -->
+    <section id="view-activity" hidden>
+      <div class="h-row">
+        <h1>Activity</h1>
+        <select id="who" aria-label="Who did it" onchange="renderActivity()"><option value="">Everyone</option></select>
+      </div>
+      <p class="lead">Every change on every claim, with the name of who made it.</p>
+      <div id="events"></div>
+    </section>
+
+    <!-- ===================== COPILOT LOG (copilot.js) ===================== -->
+    <section id="view-copilot" hidden>
+      <h1>Copilot log</h1>
+      <p class="lead" id="cplog-sub">Every claim the copilot read, what it suggested, and what the surveyor did with it.</p>
+      <div id="cplog"></div>
+      <div id="cplog-about"></div>
+    </section>
+
+    <!-- ===================== ADMIN: people and access (admin.js) ===================== -->
+    <section id="view-admin" hidden>
+      <div class="h-row">
+        <h1>People and access</h1>
+        <button class="btn" id="add-person" onclick="openPerson('add')" hidden><i data-i="plus"></i>Add person</button>
+      </div>
+      <p class="lead" id="people-sub">Who can log in to ClaimDesk, and what each person may do. A change counts at once: nobody has to log in again.</p>
+      <ul class="people" id="people"></ul>
+      <div id="people-log-box" hidden>
+        <h2 class="log-h">Recent changes</h2>
+        <ul class="people-log" id="people-log"></ul>
+      </div>
+    </section>
+  </main>
+
+  <!-- Opens on top of the page, also when a session ends, so a half-typed price or comment is never lost -->
+  <dialog id="login" class="login" aria-labelledby="login-title">
+    <div class="login-brand">
+      <span class="logo"><i data-i="logo"></i>ClaimDesk <small>Ops</small></span>
+      <div>
+        <p class="login-line">Claim 200 of the day shouldn't feel like claim 200.</p>
+        <p>The queue sorts itself. You make the call.</p>
+      </div>
     </div>
-    <div id="detail-view" class="hidden"></div>
-  </section>
+    <form onsubmit="login(event)">
+      <h2 id="login-title">Log in</h2>
+      <p class="muted" id="login-note"></p>
+      <div>
+        <label for="login-user">Username</label>
+        <input id="login-user" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+      </div>
+      <div>
+        <label for="login-pass">Password</label>
+        <input id="login-pass" type="password" autocomplete="current-password" required />
+      </div>
+      <p class="err" id="login-err" role="alert"></p>
+      <button class="btn wide" id="login-btn">Log in</button>
+    </form>
+  </dialog>
 
-  <!-- ===================== AUDIT LOG ===================== -->
-  <section id="view-log" class="view wide hidden">
-    <div class="queue-head">
-      <h1>Audit log</h1>
-      <select id="log-filter" onchange="renderAuditLog()" title="Filter by who acted">
-        <option value="">Everyone</option>
-        <option value="Aayush">Aayush</option>
-        <option value="Vaibhav">Vaibhav</option>
-        <option value="engine">Engine</option>
-        <option value="customer">Customers</option>
-        <option value="copilot">Copilot</option>
-      </select>
-    </div>
-    <p class="muted" style="margin:0 0 12px">Every change on every claim, newest first — who, when, from → to, and the note. Click a row to open the claim.</p>
-    <div id="log-wrap"><div class="empty">Loading…</div></div>
-  </section>
+  <!-- Add a person, change what they may do, or set a new password (admin.js) -->
+  <dialog id="person" class="ask person-box" aria-labelledby="person-title">
+    <form onsubmit="savePerson(event)" novalidate>
+      <h2 id="person-title">Add person</h2>
+      <p class="muted" id="person-note"></p>
+      <div class="p-new">
+        <label for="p-name">Name <span class="muted">shown in the app and in the history</span></label>
+        <input id="p-name" maxlength="60" autocomplete="off" oninput="suggestUsername()" />
+      </div>
+      <div class="p-new">
+        <label for="p-user">Username <span class="muted">what they type to log in</span></label>
+        <input id="p-user" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" oninput="this.dataset.typed = '1'" />
+      </div>
+      <fieldset class="p-role">
+        <legend class="label">What they may do</legend>
+        <div class="role-picks" id="p-roles"></div>
+      </fieldset>
+      <div class="p-pass">
+        <label for="p-pass">Password <span class="muted">give it to them yourself</span></label>
+        <input id="p-pass" type="password" maxlength="200" autocomplete="new-password" />
+        <label class="tick show-pass"><input type="checkbox" onchange="$('p-pass').type = this.checked ? 'text' : 'password'" />Show the password</label>
+      </div>
+      <p class="err" id="p-err" role="alert"></p>
+      <div class="ask-btns"><button type="button" class="btn quiet" onclick="$('person').close()">Cancel</button><button class="btn" id="p-save">Add person</button></div>
+    </form>
+  </dialog>
 
-  <!-- ===================== COPILOT LOG (Level 3B) ===================== -->
-  <section id="view-copilot" class="view wide hidden">
-    <div class="queue-head">
-      <h1>✨ Copilot log</h1>
-      <button class="btn btn-sm btn-ghost" onclick="showPrompt()">Show the prompt & tools</button>
-    </div>
-    <p class="muted" style="margin:0 0 6px">Every review the claims copilot ran: who asked, every tool it called, its draft, the server's checks on that draft, and what the surveyor did with it. Click a row for the full trace.</p>
-    <p class="sm" id="cplog-config" style="margin:0 0 12px"></p>
-    <div id="cplog-guide" style="margin:0 0 12px"></div>
-    <div id="cplog-prompt" class="box hidden" style="margin-bottom:14px"></div>
-    <div id="cplog-wrap"><div class="empty">Loading…</div></div>
-  </section>
-
-  <div id="toast" class="toast hidden"></div>
+  <script src="shared/ui.js"></script>
+  <script src="shared/desk.js"></script>
   <script src="app.js"></script>
+  <script src="claim.js"></script>
   <script src="copilot.js"></script>
+  <script src="admin.js"></script>
+  <script>start();</script>
 </body>
 </html>

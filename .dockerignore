@@ -1,0 +1,13 @@
+# Nothing goes into an image unless it is listed here, so .env, databases and personal files never can.
+*
+!alembic.ini
+!requirements.txt
+!backend
+!customer-app
+!ops-app
+!shared
+!docker/web
+**/__pycache__
+**/.DS_Store
+**/.env*
+**/*.db

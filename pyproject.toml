@@ -1,0 +1,41 @@
+# Settings for the test and lint tools. ClaimDesk itself is run, not installed, so there is no [project] here.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --strict-config"
+# every warning fails the run, except that Starlette's test client still works with httpx but announces a successor
+filterwarnings = ["error", "ignore:Using `httpx` with `starlette.testclient`"]
+
+[tool.coverage.run]
+source = ["backend"]
+branch = true
+concurrency = ["thread"]
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
+
+[tool.ruff]
+target-version = "py312"
+line-length = 150
+# the buildathon kit's own scripts stay exactly as they were handed out
+extend-exclude = ["Python_CheckingScript.py", "ServerStub_Script.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "PLE", "S"]
+ignore = [
+  "E501",  # long prompt, rulebook and message lines read better unbroken
+  "S101",  # assert is how pytest works
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S105", "S106"]  # the test password is not a secret
+"Demo_CheckingScript.py" = ["S310"]  # it calls the address you type on the command line
+
+[tool.mypy]
+python_version = "3.12"
+files = ["backend"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+check_untyped_defs = true

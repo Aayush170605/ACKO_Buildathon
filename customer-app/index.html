@@ -2,227 +2,342 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ClaimDesk — Car insurance claims, made calm</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="File and track a car insurance claim. See what we pay, and why, line by line." />
+  <meta name="theme-color" content="#8E1EA2" />
+  <title>ClaimDesk: car insurance claims</title>
+  <link rel="icon" type="image/svg+xml" href="shared/logo.svg" />
+  <link rel="stylesheet" href="shared/theme.css" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="#" onclick="show('home');return false;">ClaimDesk</a>
-    <nav>
-      <button id="nav-home" class="active" onclick="show('home')">Home</button>
-      <button id="nav-file" onclick="show('file')">File a claim</button>
-      <button id="nav-track" onclick="show('track')">Track a claim</button>
-    </nav>
+  <header class="top">
+    <div class="wrap">
+      <a class="logo" href="#" id="logo"><i data-i="logo"></i>ClaimDesk</a>
+      <nav aria-label="Main" id="nav"></nav>
+    </div>
   </header>
 
   <!-- ===================== HOME ===================== -->
-  <section id="view-home" class="view home">
-    <h1 class="quote-1">Why does everyone make the day bad 😭??</h1>
-    <h2 class="quote-2">Lucky for you, we aren't like that 🥰</h2>
-    <p class="hero-sub">Small steps, every document listed upfront, no repair prices to type, and every update on one page — no phone calls.</p>
+  <main id="view-home">
+    <section class="hero">
+      <div class="wrap">
+        <div class="hero-text">
+          <h1>The hard part is over.</h1>
+          <p>Tell us what happened in about three minutes. We show you what we pay, and why, line by line.</p>
 
-    <div class="quickstart">
-      <div class="toggle" role="tablist">
-        <button role="tab" id="tg-file" class="on" onclick="setMode('file')">File a claim</button>
-        <button role="tab" id="tg-track" onclick="setMode('track')">Track a claim</button>
+          <div class="start" id="home-start">
+            <div class="start-row">
+              <a class="btn" href="#signup">Create an account<i data-i="right"></i></a>
+              <a class="btn quiet" href="#login">Log in</a>
+            </div>
+            <p class="hint">One account for all your cars. Add each car's insurance once, then file or track a claim in two taps.</p>
+            <p class="sample hidden" id="home-sample"><a class="link" href="#login">Just looking? Try a sample customer</a></p>
+          </div>
+        </div>
+
+        <!-- An example payout. Pointing at a line moves that part of the car. -->
+        <div class="scene" id="scene" data-on="bumper">
+          <svg class="car" viewBox="20 22 620 228" aria-hidden="true">
+            <defs><g id="wheel"><circle r="42" fill="var(--ink)" /><circle r="27" fill="var(--white)" /><g fill="var(--ink)">
+              <path id="spoke" d="M-6-22.5a23 23 0 0 1 12 0L3.5-9h-7z" /><use href="#spoke" transform="rotate(72)" /><use href="#spoke" transform="rotate(144)" /><use href="#spoke" transform="rotate(216)" /><use href="#spoke" transform="rotate(288)" /></g>
+              <circle r="5" fill="var(--secondary)" /></g></defs>
+            <path fill="var(--ink)" d="M72 154h502v72H72z" />
+            <path fill="var(--ink)" d="M62 150C88 128 130 114 194 106v40H70z" />
+            <path fill="var(--tertiary)" d="M194 104C230 74 264 49 302 37c52-14 140-15 198-2 37 9 66 31 89 63 19 7 29 19 31 40l2 58c0 16-8 25-22 26h-26A50 50 0 1 0 478 222H189A50 50 0 0 0 98 182L84 156C104 136 140 120 194 112z" />
+            <path class="wing" d="M84 156C104 134 142 120 208 111l3 88-20 8A50 50 0 0 0 98 182z" />
+            <path fill="var(--secondary)" d="M191 207c90-3 190-3 285 0l2 15H189zM576 206l46-10c0 16-8 25-22 26h-26z" />
+            <path fill="none" stroke="var(--shade)" stroke-width="3" stroke-linecap="round" d="M224 146c110-8 240-10 372-6" />
+            <path fill="var(--ink)" d="M216 105C246 79 276 60 308 50c22-5 46-7 68-8l5 63zM393 105l-4-63c44-1 82 2 108 9 26 8 47 25 63 48 0 4-3 6-8 6z" />
+            <path fill="var(--primary)" d="M262 105l42-53 16-4-44 57zM430 105l38-60 22 4-36 56z" />
+            <path fill="none" stroke="var(--shade)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M213 113c-4 30-4 58 2 86M385 109l3 92M553 109c2 24-4 42-20 52" />
+            <path fill="none" stroke="var(--secondary)" stroke-width="7" stroke-linecap="round" d="M342 130h23M503 129h23" />
+            <path fill="var(--tertiary)" stroke="var(--primary)" stroke-width="2.5" d="M236 104c-12 0-18-6-15-14 3-7 22-8 30-3 3 8-2 17-15 17z" />
+            <path fill="var(--white)" d="M596 110c14 5 21 15 23 29-12 1-24-4-30-12 1-7 3-12 7-17z" />
+            <g class="bonnet"><path class="body" d="M52 148c22-24 70-37 142-45l8 9c-58 8-100 20-122 42z" /><path fill="none" stroke="var(--shade)" stroke-width="3" stroke-linecap="round" d="M88 148c24-18 62-28 110-35" /></g>
+            <g class="bumper"><path class="body" d="M52 147c12 2 23 5 34 9l13 25c-4 8-7 18-7 27 0 5 0 9 1 14H64c-14-1-21-9-21-21v-34c0-8 4-14 9-20z" />
+              <path fill="var(--secondary)" d="M43 198h50c-1 8-1 16 0 24H64c-14-1-21-9-21-21z" />
+              <path fill="none" stroke="var(--primary)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M60 168l11 7-7 8 12 8" /></g>
+            <path fill="var(--white)" d="M54 150c8-9 18-15 30-19 8 4 12 10 13 17-10 8-22 10-33 8-5-1-8-3-10-6z" />
+            <use href="#wheel" x="141" y="208" /><use href="#wheel" x="526" y="208" />
+          </svg>
+          <div class="paper">
+            <div class="paper-head"><h2>An example payout</h2><p>A front bump, on a car that is 2 years and 7 months old</p></div>
+            <div class="paper-cols" aria-hidden="true"><span>Garage asks</span><span>We pay</span></div>
+            <div id="example"></div>
+            <div class="paper-total"><span>We pay</span><span class="num">₹23,200</span></div>
+            <p class="paper-why" id="example-why" aria-live="polite"></p>
+          </div>
+        </div>
       </div>
-      <label for="home-demo">Try a sample customer <span class="hint">(demo data — no need to remember numbers)</span></label>
-      <select id="home-demo" class="demo-select" onchange="homeDemoPicked()"></select>
-      <div class="row">
+    </section>
+
+    <section class="band">
+      <div class="wrap">
+        <h2>What you'll need</h2>
+        <p class="lead">It depends on what happened. Pick yours to see the list.</p>
+        <div class="needs">
+          <div class="needs-types" id="needs-types" role="tablist" aria-label="What happened"></div>
+          <div class="needs-docs" id="needs-docs" role="tabpanel"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="band tint">
+      <div class="wrap">
+        <h2>How it goes</h2>
+        <ol class="path">
+          <li><span class="path-when">About 3 minutes</span><h3>You tell us what happened</h3><p>One question at a time. You never have to type a repair price.</p></li>
+          <li><span class="path-when">Straight away</span><h3>We check your cover</h3><p>Your policy and documents are checked as you submit, so you know at once if something is missing.</p></li>
+          <li><span class="path-when">Our target is 48 hours</span><h3>A surveyor checks the price</h3><p>They go through the garage's quotation line by line. You see every deduction and the reason for it.</p></li>
+          <li><span class="path-when">Once approved</span><h3>Your car gets repaired</h3><p>At a network garage we pay them directly. Anywhere else, you pay the bill and we pay our part back to you.</p></li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="band">
+      <div class="wrap wear">
         <div>
-          <label for="home-policy">Policy number</label>
-          <input id="home-policy" placeholder="e.g. MP-1001" autocomplete="off" />
+          <h2>What comes off, and why</h2>
+          <p class="lead">Parts lose value as a car gets older, so we pay a little less than the price of new ones. These are all the rates we use.</p>
+          <div class="wear-age">
+            <label for="age">Your car's age: <b id="age-out"></b></label>
+            <input type="range" id="age" min="0" max="72" value="31" oninput="renderWear()" />
+          </div>
+          <p class="wear-note"><i data-i="shield"></i><span>With the zero-dep add-on nothing comes off for wear, on the first two approved claims of each policy year.</span></p>
         </div>
-        <div id="home-reg-wrap">
-          <label for="home-reg">Vehicle registration</label>
-          <input id="home-reg" placeholder="e.g. KA-01-AB-1234" autocomplete="off" />
+        <div class="wear-list" id="wear-list"></div>
+      </div>
+    </section>
+
+    <section class="band tint">
+      <div class="wrap faq">
+        <h2>Good to know</h2>
+        <div>
+          <details><summary>Will a claim cost me my no-claim bonus?<i data-i="down"></i></summary><p>If we pay a claim, your no-claim bonus starts again from zero at renewal. When the payout is smaller than the bonus you would lose, we tell you first and you choose.</p></details>
+          <details><summary>I don't have a quotation yet. Can I still file?<i data-i="down"></i></summary><p>Yes. Pick one of our garages and leave the car with them. When they give you the quotation, upload it from your car's page.</p></details>
+          <details><summary>What does cashless mean?<i data-i="down"></i></summary><p>At a garage in our network, the garage bills us directly. You pay them only the difference: the fixed ₹1,000 on every claim, and whatever comes off for wear.</p></details>
+          <details><summary>Who decides on my claim?<i data-i="down"></i></summary><p>Clear claims of up to ₹25,000 at a network garage can be approved straight away. Everything else goes to one of our claims specialists. A claim is never rejected without a person looking at it.</p></details>
+          <details><summary>What isn't covered?<i data-i="down"></i></summary><p>Driving without a valid licence, or after alcohol or drugs. Using a private car as a taxi or for deliveries. Breakdowns, and ordinary wear. Damage to someone else's car isn't part of this cover either.</p></details>
         </div>
       </div>
-      <button class="btn btn-wide" id="home-go" onclick="homeGo()">Start my claim</button>
-      <p class="err" id="home-err"></p>
-    </div>
+    </section>
+  </main>
 
-    <div class="how">
-      <div class="how-card"><span class="how-n">1</span><b>Tell us what happened</b><span>A few taps — one question per screen.</span></div>
-      <div class="how-card"><span class="how-n">2</span><b>Send the garage's quote</b><span>Upload it, or pick one of our garages. You never price repairs.</span></div>
-      <div class="how-card"><span class="how-n">3</span><b>Follow every step</b><span>See your payout, worked out line by line, with a "why?" on each.</span></div>
-    </div>
-  </section>
-
-  <!-- ===================== FILE A CLAIM (wizard) ===================== -->
-  <section id="view-file" class="view hidden">
-    <div id="wizard">
-      <div class="wiz-head">
-        <div class="wiz-top">
-          <span id="wiz-count">Step 1 of 6</span>
-          <span id="wiz-time" class="muted">About 3 minutes</span>
-        </div>
-        <div class="bar"><div class="bar-fill" id="bar-fill"></div></div>
+  <!-- ===================== FILE A CLAIM ===================== -->
+  <main id="view-file" class="page hidden">
+    <div class="wrap">
+      <div id="wizard">
         <ol class="steps" id="steps"></ol>
-      </div>
+        <div class="wiz" id="wiz">
+          <div class="wiz-main">
+            <p class="wiz-count" id="wiz-count"></p>
 
-      <!-- 1. policy -->
-      <div class="card step" data-step="policy">
-        <h1>Let's find your policy</h1>
-        <p class="sub">Your policy number is on the policy email. The registration is on your number plate.</p>
-        <label for="demo-pick">Pick a sample customer <span class="hint">(fills both for you)</span></label>
-        <select id="demo-pick" class="demo-select" onchange="pickDemoPolicy()"></select>
-        <div class="row">
-          <div>
-            <label for="policy-no">Policy number</label>
-            <input id="policy-no" placeholder="e.g. MP-1001" autocomplete="off" />
-          </div>
-          <div>
-            <label for="reg-no">Vehicle registration</label>
-            <input id="reg-no" placeholder="e.g. KA-01-AB-1234" autocomplete="off" />
-          </div>
-        </div>
-        <div id="policy-info" class="policy-card hidden"></div>
-        <p class="err" id="err-policy"></p>
-        <div class="step-nav"><span></span><button class="btn" id="btn-policy" onclick="next()">Find my policy</button></div>
-      </div>
+            <!-- claim type -->
+            <section class="step" data-step="type">
+              <h1>What happened to your car?</h1>
+              <p class="lead">Pick the closest one. You can explain the details next.</p>
+              <div class="rows" id="type-tiles"></div>
+            </section>
 
-      <!-- 2. claim type -->
-      <div class="card step hidden" data-step="type">
-        <h1>What happened to your car?</h1>
-        <p class="sub">Pick the closest one. You can explain the details next.</p>
-        <div class="tiles" id="type-tiles"></div>
-        <p class="err" id="err-type"></p>
-        <div class="step-nav"><button class="btn btn-ghost" onclick="back()">← Back</button><button class="btn" onclick="next()">Continue →</button></div>
-      </div>
+            <!-- when and how -->
+            <section class="step hidden" data-step="details">
+              <h1>When and how did it happen?</h1>
+              <div class="block">
+                <label for="incident-date">The day it happened</label>
+                <div class="date"><input id="incident-date" type="date" /><button type="button" class="btn quiet" onclick="quickDate(0)">Today</button><button type="button" class="btn quiet" onclick="quickDate(1)">Yesterday</button></div>
+                <p id="cover-note" class="note hidden"><i data-i="info"></i><span id="cover-note-text"></span></p>
+              </div>
+              <div class="block">
+                <label for="description">In your own words <span class="muted">(a line or two is enough)</span></label>
+                <textarea id="description" rows="3" maxlength="500" placeholder="Reversed into a pole in the office parking. The rear bumper is cracked."></textarea>
+                <p class="hint right" id="desc-count">0 of 500</p>
+              </div>
+              <div class="block">
+                <h2>Three quick checks</h2>
+                <div class="yn" data-key="licence"><span>Did the driver have a valid driving licence?</span><div class="seg"><button type="button" data-v="1">Yes</button><button type="button" data-v="0">No</button></div></div>
+                <div class="yn" data-key="alcohol"><span>Were alcohol or drugs involved?</span><div class="seg"><button type="button" data-v="1">Yes</button><button type="button" data-v="0">No</button></div></div>
+                <div class="yn" data-key="commercial"><span>Was the car working as a taxi, for deliveries or on rent?</span><div class="seg"><button type="button" data-v="1">Yes</button><button type="button" data-v="0">No</button></div></div>
+                <p id="dec-note" class="note hidden"><i data-i="info"></i><span>Thank you for being upfront. Most policies don't cover this, but you can still file. One of our specialists will look at it personally and explain.</span></p>
+              </div>
+            </section>
 
-      <!-- 3. when + details -->
-      <div class="card step hidden" data-step="details">
-        <h1>When and how did it happen?</h1>
-        <div class="row">
-          <div>
-            <label for="incident-date">Date it happened</label>
-            <input id="incident-date" type="date" />
-          </div>
-          <div class="date-quick">
-            <label>&nbsp;</label>
-            <div class="chips-row">
-              <button class="pill" onclick="quickDate(0)">Today</button>
-              <button class="pill" onclick="quickDate(1)">Yesterday</button>
+            <!-- repair (not for theft) -->
+            <section class="step hidden" data-step="repair">
+              <h1>Who's repairing the car?</h1>
+              <p class="lead">You never have to price anything. The garage quotes the repair and our surveyor checks it.</p>
+              <div class="rows">
+                <button type="button" class="row-btn" id="ch-quote" onclick="setRepair('quote')"><span class="tile"><i data-i="receipt"></i></span><span><b>I have a quotation from a garage</b><small>Upload the PDF or a photo of it</small></span><span class="dot"></span></button>
+                <button type="button" class="row-btn" id="ch-garage" onclick="setRepair('garage')"><span class="tile"><i data-i="garage"></i></span><span><b>I need a garage</b><small>See ours, with address and phone. You can send the quotation later</small></span><span class="dot"></span></button>
+              </div>
+
+              <div id="quote-panel" class="sub hidden">
+                <label class="drop" id="drop">
+                  <input type="file" id="quote-file" class="sr" accept="application/pdf,image/png,image/jpeg,image/webp" />
+                  <span class="tile"><i data-i="upload"></i></span>
+                  <b>Drop the quotation here, or choose a file</b>
+                  <span class="muted small">PDF, JPG, PNG or WEBP, up to 5 MB</span>
+                </label>
+                <div id="quote-preview" class="attached hidden"></div>
+                <div class="block">
+                  <label for="quote-garage">Which garage is it from?</label>
+                  <select id="quote-garage"></select>
+                </div>
+                <div id="other-garage-wrap" class="block hidden">
+                  <label for="other-garage">The garage's name, as printed on the quotation</label>
+                  <input id="other-garage" placeholder="Sharma Motors, Indiranagar" maxlength="120" />
+                </div>
+                <label class="tick"><input type="checkbox" id="quote-confirm" /> The garage's name is printed on the quotation</label>
+              </div>
+
+              <div id="garage-panel" class="sub hidden">
+                <div class="garage-tools">
+                  <select id="garage-city" aria-label="City"></select>
+                  <label class="tick"><input type="checkbox" id="cashless-only" /> Cashless only</label>
+                </div>
+                <div id="garage-cards" class="rows"></div>
+                <p class="hint">Call the garage to drop the car off. When they give you the quotation, upload it from your car's page.</p>
+              </div>
+            </section>
+
+            <!-- payout (theft) -->
+            <section class="step hidden" data-step="payout">
+              <h1>What you'll receive</h1>
+              <p class="lead">There is nothing to repair, so you receive your car's insured value, minus the ₹1,000 that is yours to pay on every claim.</p>
+              <div id="theft-breakdown"></div>
+              <p class="hint">A senior reviewer checks every theft claim, usually once the police report is final.</p>
+            </section>
+
+            <!-- documents -->
+            <section class="step hidden" data-step="docs">
+              <h1>Documents we'll need</h1>
+              <p class="lead">Tick the ones you have ready. Sending them all now saves you a second round.</p>
+              <div class="rows" id="doc-tiles"></div>
+            </section>
+
+            <!-- review -->
+            <section class="step hidden" data-step="review">
+              <h1>Check it and send it</h1>
+              <div class="check"><dl id="review-list" class="review"></dl><div id="payout-explainer"></div></div>
+            </section>
+
+            <p class="err" id="wiz-err" role="alert"></p>
+            <div class="wiz-nav">
+              <button type="button" class="btn quiet" id="btn-back" onclick="back()"><i data-i="left"></i>Back</button>
+              <button type="button" class="btn" id="btn-next" onclick="next()"></button>
             </div>
           </div>
+          <aside class="sum" id="sum" aria-label="Your claim so far"></aside>
         </div>
-        <label for="description">In your own words <span class="hint">(a line or two is enough)</span></label>
-        <textarea id="description" rows="3" maxlength="500" placeholder="e.g. Reversed into a pole in the office parking. Rear bumper is cracked."></textarea>
-        <div class="count-hint" id="desc-count">0 / 500</div>
-
-        <h3 class="qhead">Three quick checks</h3>
-        <p class="sub">Please answer honestly — a person reviews every claim, and an honest answer never counts against you here.</p>
-        <div class="yn" data-key="licence"><span>Did the driver have a valid driving licence?</span>
-          <div class="yn-btns"><button data-v="1" class="on">Yes</button><button data-v="0">No</button></div></div>
-        <div class="yn" data-key="alcohol"><span>Were alcohol or drugs involved?</span>
-          <div class="yn-btns"><button data-v="1">Yes</button><button data-v="0" class="on">No</button></div></div>
-        <div class="yn" data-key="commercial"><span>Was the car being used commercially (taxi, delivery, rental)?</span>
-          <div class="yn-btns"><button data-v="1">Yes</button><button data-v="0" class="on">No</button></div></div>
-        <div id="dec-note" class="note-box hidden">Thanks for being upfront. Your policy doesn't cover this situation in most cases, but you can still file — a claims specialist will look at it personally and explain.</div>
-        <p class="err" id="err-details"></p>
-        <div class="step-nav"><button class="btn btn-ghost" onclick="back()">← Back</button><button class="btn" onclick="next()">Continue →</button></div>
       </div>
-
-      <!-- 4a. repair (not theft) -->
-      <div class="card step hidden" data-step="repair">
-        <h1>Who's repairing the car?</h1>
-        <p class="sub">You never price anything yourself. The garage quotes the repair, our surveyor checks it, and you see the payout worked out line by line.</p>
-        <div class="choice">
-          <button class="choice-card" id="ch-quote" onclick="setRepair('quote')">
-            <span class="ch-icon">📄</span>
-            <b>I have a quotation from a garage</b>
-            <span>Upload the PDF or a photo — it should show the garage's name.</span>
-          </button>
-          <button class="choice-card" id="ch-garage" onclick="setRepair('garage')">
-            <span class="ch-icon">🔧</span>
-            <b>I need a garage</b>
-            <span>See our garages with address and phone. Network garages repair cashless.</span>
-          </button>
-        </div>
-
-        <div id="quote-panel" class="panel hidden">
-          <label class="drop" id="drop">
-            <input type="file" id="quote-file" accept="application/pdf,image/png,image/jpeg,image/webp" />
-            <span class="drop-icon">⬆</span>
-            <b>Drop the quotation here, or tap to choose</b>
-            <span class="muted">PDF, JPG, PNG or WEBP · up to 5 MB</span>
-          </label>
-          <div id="quote-preview" class="quote-preview hidden"></div>
-          <label for="quote-garage">Which garage gave you this quotation?</label>
-          <select id="quote-garage"></select>
-          <div id="other-garage-wrap" class="hidden">
-            <label for="other-garage">Garage name, as printed on the quotation</label>
-            <input id="other-garage" placeholder="e.g. Sharma Motors, Indiranagar" maxlength="120" />
-          </div>
-          <label class="check"><input type="checkbox" id="quote-confirm" /> The garage's name is printed on the quotation</label>
-        </div>
-
-        <div id="garage-panel" class="panel hidden">
-          <div class="garage-tools">
-            <select id="garage-city"></select>
-            <label class="check inline-check"><input type="checkbox" id="cashless-only" /> Cashless only</label>
-          </div>
-          <div id="garage-cards" class="garage-cards"></div>
-          <p class="sub" style="margin-top:10px">After you pick, call the garage to drop the car off. They'll send the quotation, and you can upload it from the tracking page.</p>
-        </div>
-        <p class="err" id="err-repair"></p>
-        <div class="step-nav"><button class="btn btn-ghost" onclick="back()">← Back</button><button class="btn" onclick="next()">Continue →</button></div>
-      </div>
-
-      <!-- 4b. payout (theft) -->
-      <div class="card step hidden" data-step="payout">
-        <h1>What you'll receive</h1>
-        <p class="sub">For a stolen car there's no repair: you receive your car's insured value (IDV) minus the ₹1,000 deductible.</p>
-        <div id="theft-breakdown" class="breakdown"></div>
-        <p class="sub">A senior reviewer checks every theft claim, usually after the police report is final.</p>
-        <div class="step-nav"><button class="btn btn-ghost" onclick="back()">← Back</button><button class="btn" onclick="next()">Continue →</button></div>
-      </div>
-
-      <!-- 5. documents -->
-      <div class="card step hidden" data-step="docs">
-        <h1>Documents we'll need</h1>
-        <p class="sub" id="docs-sub">Tap each one you have ready. Getting them all in now means no back-and-forth later.</p>
-        <div class="doc-tiles" id="doc-tiles"></div>
-        <p class="err" id="err-docs"></p>
-        <div class="step-nav"><button class="btn btn-ghost" onclick="back()">← Back</button><button class="btn" onclick="next()">Review →</button></div>
-      </div>
-
-      <!-- 6. review -->
-      <div class="card step hidden" data-step="review">
-        <h1>Check and submit</h1>
-        <p class="sub">Tap "Change" next to anything that isn't right.</p>
-        <div id="review-list" class="review"></div>
-        <div id="payout-explainer"></div>
-        <p class="err" id="err-review"></p>
-        <div class="step-nav"><button class="btn btn-ghost" onclick="back()">← Back</button><button class="btn btn-big" id="submit-btn" onclick="submitClaim()">Submit claim</button></div>
-      </div>
+      <div id="file-done" class="hidden"></div>
     </div>
+  </main>
 
-    <div id="file-done" class="hidden"></div>
-  </section>
-
-  <!-- ===================== TRACK ===================== -->
-  <section id="view-track" class="view hidden">
-    <h1 class="page-title">Track your claim</h1>
-    <p class="sub">Where it is, what we need from you, and what happens next.</p>
-    <div class="card">
-      <label for="track-demo-pick">Pick a sample customer <span class="hint">(each one is at a different stage)</span></label>
-      <select id="track-demo-pick" class="demo-select" onchange="pickDemoTrack()"></select>
-      <label for="track-policy-no">Policy number</label>
-      <div class="inline">
-        <input id="track-policy-no" placeholder="e.g. MP-1008" autocomplete="off" />
-        <button class="btn" onclick="loadClaimsForPolicy()">Show my claims</button>
-      </div>
-      <p class="err" id="track-err"></p>
+  <!-- ===================== LOG IN ===================== -->
+  <main id="view-login" class="page hidden">
+    <div class="wrap">
+      <section class="auth">
+        <h1>Log in</h1>
+        <p class="lead">See your cars, file a claim and follow it.</p>
+        <p class="note hidden" id="login-note"><i data-i="lock"></i><span id="login-note-text"></span></p>
+        <!-- method="post": without the script the browser would put the password in the address -->
+        <form id="login-form" method="post" action="/" novalidate>
+          <div><label for="login-email">Email</label><input id="login-email" type="email" autocomplete="username" inputmode="email" placeholder="imran@gmail.com" maxlength="120" /></div>
+          <div>
+            <label for="login-pass">Password</label>
+            <div class="pass"><input id="login-pass" type="password" autocomplete="current-password" maxlength="200" /><button type="button" class="btn quiet s" data-show="login-pass" aria-pressed="false">Show</button></div>
+          </div>
+          <p class="err" id="login-err" role="alert"></p>
+          <button class="btn wide" id="login-go">Log in</button>
+        </form>
+        <p class="auth-alt">New to ClaimDesk? <a class="link" href="#signup">Create an account</a></p>
+        <section class="samples hidden" id="samples">
+          <h2>Sample customers</h2>
+          <p class="hint" id="samples-hint"></p>
+          <div class="rows" id="sample-list"></div>
+        </section>
+      </section>
     </div>
-    <div id="track-results"></div>
-  </section>
+  </main>
 
-  <footer class="foot">ClaimDesk · demo with synthetic data · every decision is reviewed by a person</footer>
-  <div id="toast" class="toast hidden"></div>
+  <!-- ===================== SIGN UP ===================== -->
+  <main id="view-signup" class="page hidden">
+    <div class="wrap">
+      <section class="auth wide-auth">
+        <ol class="mini-steps" id="su-steps"><li><span class="mark">1</span>Your account</li><li><span class="mark">2</span>Your first car</li></ol>
+        <form id="su-form" method="post" action="/" novalidate>
+          <div id="su-account">
+            <h1 tabindex="-1">Create your account</h1>
+            <p class="lead">Next you add your car's insurance, so you can file a claim whenever you need to.</p>
+            <div class="fields">
+              <div class="full"><label for="su-name">Full name</label><input id="su-name" autocomplete="name" placeholder="Imran Khan" maxlength="60" /><p class="hint">As on your policy.</p></div>
+              <div class="full"><label for="su-email">Email</label><input id="su-email" type="email" autocomplete="email" inputmode="email" placeholder="imran@gmail.com" maxlength="120" /><p class="hint">You log in with it. We send claim updates here.</p></div>
+              <div>
+                <label for="su-pass">Password</label>
+                <div class="pass"><input id="su-pass" type="password" autocomplete="new-password" maxlength="200" /><button type="button" class="btn quiet s" data-show="su-pass" aria-pressed="false">Show</button></div>
+                <p class="hint">8 characters or more is safest.</p>
+              </div>
+              <div><label for="su-phone">Mobile number <span class="muted">(optional)</span></label><input id="su-phone" type="tel" autocomplete="tel-national" inputmode="tel" placeholder="98765 43210" maxlength="20" /><p class="hint">10 digits. Only for calls about your claims.</p></div>
+            </div>
+          </div>
+          <div id="su-car" class="hidden">
+            <h1 tabindex="-1">Add your first car</h1>
+            <p class="lead">Copy these from your car's RC and your policy schedule. You can add more cars later.</p>
+            <div id="su-car-fields"></div>
+          </div>
+          <p class="err" id="su-err" role="alert"></p>
+          <div class="wiz-nav">
+            <button type="button" class="btn quiet hidden" id="su-back"><i data-i="left"></i>Back</button>
+            <button class="btn" id="su-go"></button>
+          </div>
+        </form>
+        <p class="auth-alt" id="su-alt">Already have an account? <a class="link" href="#login">Log in</a></p>
+      </section>
+    </div>
+  </main>
 
+  <!-- ===================== MY CARS ===================== -->
+  <main id="view-cars" class="page hidden">
+    <div class="wrap">
+      <div class="page-head">
+        <div><h1 tabindex="-1" id="cars-title">Your cars</h1><p class="lead" id="cars-who"></p></div>
+        <a class="btn quiet" href="#add-car"><i data-i="plus"></i>Add Vehicle Insurance</a>
+      </div>
+      <p class="note hidden" id="cars-note"><i data-i="info"></i><span id="cars-note-text"></span></p>
+      <div class="cars" id="car-list"></div>
+    </div>
+  </main>
+
+  <!-- ===================== ONE CAR ===================== -->
+  <main id="view-car" class="page hidden">
+    <div class="wrap" id="car-page"></div>
+  </main>
+
+  <!-- ===================== ADD VEHICLE INSURANCE ===================== -->
+  <main id="view-add-car" class="page hidden">
+    <div class="wrap">
+      <section class="auth wide-auth">
+        <a class="back-link" href="#cars"><i data-i="left"></i>Your cars</a>
+        <h1 tabindex="-1">Add Vehicle Insurance</h1>
+        <p class="lead">Another car, on the same account. Copy the details from its RC and its policy schedule.</p>
+        <form id="ac-form" method="post" action="/" novalidate>
+          <div id="ac-car-fields"></div>
+          <p class="err" id="ac-err" role="alert"></p>
+          <div class="wiz-nav"><a class="btn quiet" href="#cars">Cancel</a><button class="btn" id="ac-go">Add this car</button></div>
+        </form>
+      </section>
+    </div>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap">
+      <span class="logo"><i data-i="logo"></i>ClaimDesk</span>
+      <p>This is a demo. The policies, garages and people in it are made up.</p>
+    </div>
+  </footer>
+
+  <script src="shared/ui.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

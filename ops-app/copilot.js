@@ -1,354 +1,330 @@
-/* ClaimDesk ops app — Level 3B claims reviewer copilot.
-   The copilot only reads (tools on the backend). It drafts; the surveyor applies, edits or discards.
-   Every LLM turn and tool call is shown live here and kept on the Copilot log page. */
+/* ClaimDesk ops app: the claims copilot (Level 3B).
+   It only reads, with tools that run on the backend. It drafts; the surveyor uses the draft, changes it or drops it.
+   Everything it did is shown here, step by step, and kept in the copilot log. */
 
 const COPILOT_STATUSES = ["MANUAL_REVIEW", "SENIOR_REVIEW"];
-const DECISION_UI = {
-  APPROVE: { label: "Approve", icon: "✓", action: "approve" },
-  REJECT: { label: "Reject", icon: "✗", action: "reject" },
-  REQUEST_DOCUMENTS: { label: "Request documents", icon: "📄", action: "docs" },
-  ESCALATE_SENIOR: { label: "Escalate to senior", icon: "⬆", action: "senior" },
-  NEED_HUMAN_JUDGEMENT: { label: "Needs your judgement", icon: "🤔", action: "note" },
+const DECISIONS = {
+  APPROVE: { label: "Approve", action: "approve" },
+  REJECT: { label: "Reject", action: "reject" },
+  REQUEST_DOCUMENTS: { label: "Ask for documents", action: "docs" },
+  ESCALATE_SENIOR: { label: "Send to a senior", action: "senior" },
+  NEED_HUMAN_JUDGEMENT: { label: "This one needs your own judgement", action: "note" },
 };
-const TOOL_ICON = {
-  get_claim: "📋", get_policy: "📑", get_policy_claims: "🗂", calculate_payout: "🧮", check_rules: "⚖️",
-  get_garage: "🔧", lookup_rule: "📖", get_outbox: "✉️", submit_recommendation: "📝",
+const NO_DECISION = DECISIONS.NEED_HUMAN_JUDGEMENT;
+// what each tool does, in words, and its icon
+const TOOLS = {
+  get_claim: ["Read the claim", "file"], get_policy: ["Read the policy", "shield"], get_policy_claims: ["Looked at the other claims on this policy", "list"],
+  calculate_payout: ["Worked out the payout", "sum"], check_rules: ["Went through the rules", "rules"], get_garage: ["Looked up the garage", "garage"],
+  lookup_rule: ["Looked up a rule", "book"], get_outbox: ["Read the messages sent so far", "message"], submit_recommendation: ["Handed in its draft", "edit"],
 };
-
-let cpConfig = null;     // /api/agent/config
-let cpRules = null;      // clause id → text (for tooltips)
-let cpRun = null;        // run shown in the claim detail
-let cpPoll = null;
-let cpOpenSteps = new Set();
-let cpTraceOpen = null;  // null = automatic (open while running)
-let copilotDraft = null; // {runId, decision, amount, message} once "Use this draft" was clicked
-let cpSeen = { run: null, seq: 0, rec: false };  // what is already on screen → only new lines animate
-// Short how-to, shown in the claim page (before the first run) and on the Copilot log page
-const CP_GUIDE = `<details class="cp-guide"><summary>How to use the copilot</summary><ol>
-  <li>Pick a car surveyor (Aayush or Vaibhav) on Home. Trisha is view-only and can't run it.</li>
-  <li>Open a claim in <b>manual</b> or <b>senior review</b> (queue tabs) and press <b>✨ Review this claim</b>. You can type your own question first, e.g. “Is this a duplicate?”.</li>
-  <li>Watch <b>What the copilot did</b>: every tool call appears live. Click a line to see the raw data. ⏸ lines are Groq's free-tier rate limit; it waits and carries on (about 30–60 s per review).</li>
-  <li>Read the draft: decision, <b>why</b> (hover a clause chip for the rule text), <b>For you to check</b>, and the 🛡 server checks. A failed check means: don't trust that part.</li>
-  <li>Edit the message to the customer if needed, then <b>Use this draft →</b>. It only fills your decision form. Check the action and amount, and press <b>Confirm</b> yourself. Or press <b>Discard</b>.</li>
-  <li>Ask follow-ups in the box under the draft (“Why not fast-track?”). Every run, and whether you accepted, edited or discarded it, is on the <b>✨ Copilot log</b> page.</li>
+const GUIDE = `<details class="guide"><summary>How the copilot works${icon("down")}</summary><ol>
+  <li>Open a claim that is in manual or senior review, go to <b>Copilot</b> and press <b>Review this claim</b>. You can ask something specific first, such as “Is this a duplicate?”.</li>
+  <li>It reads the claim, the policy and the rules. You see every step while it works. A review takes about a minute, because the free Groq plan makes it wait between steps.</li>
+  <li>Read its suggestion, the reasons with the rule behind each one, and what it leaves for you to check. The server checks every draft. If a check failed, don't rely on that part.</li>
+  <li><b>Use this draft</b> fills in the form on the right. Check the amount and the message, then confirm it yourself. Or drop the draft.</li>
+  <li>It can't approve, reject, pay or send anything. Every run stays in the copilot log.</li>
 </ol></details>`;
-const cpSig = r => r ? `${r.id}|${r.status}|${(r.steps || []).length}|${r.outcome}` : "";
+
+let cpConfig = null;      // /api/agent/config
+let cpRules = {};         // clause id → its text
+let cpRun = null;         // the run shown on the claim page
+let cpPoll = 0;
+let copilotDraft = null;  // { runId, decision, message } while a draft is in use
+const cpOpen = new Set(); // what is unfolded, so the live list doesn't close it again
+
+const agentName = r => (r.status === "running" ? "Reading" : r.status === "error" ? "Stopped" : r.recommendation ? (DECISIONS[r.recommendation.decision] || NO_DECISION).label : "No suggestion");
+const amountText = rec => (rec.amount_inr != null ? `, ${inr(rec.amount_inr)}` : "");
+const isRunning = () => cpRun && cpRun.status === "running";
+/** A finished draft that nobody used or dropped yet. */
+const draftWaiting = () => !!(cpRun && cpRun.recommendation && !cpRun.outcome && !isRunning() && selected && REVIEW.includes(selected.status));
 
 async function cpLoadMeta() {
-  if (!cpConfig) cpConfig = await api("/agent/config").catch(() => ({ configured: false, error: true }));
-  if (!cpRules) cpRules = await api("/agent/rules").then(r => r.clauses).catch(() => ({}));
+  if (cpConfig) return;
+  [cpConfig, cpRules] = await Promise.all([
+    api("/agent/config").catch(() => ({ configured: false })),
+    api("/agent/rules").then(r => r.clauses).catch(() => ({})),
+  ]);
 }
 
+// ---------- on the claim page ----------
 async function loadCopilot(c) {
-  stopCopilotPoll();
   cpRun = null;
-  cpOpenSteps = new Set();
-  cpTraceOpen = null;
-  if (!copilotDraft || copilotDraft.claimId !== c.claim_id) copilotDraft = null;
+  cpOpen.clear();
+  renderCopilot();
   await cpLoadMeta();
   try {
     const { runs } = await api(`/agent/runs?claim_id=${encodeURIComponent(c.claim_id)}&limit=1`);
-    if (runs.length) cpRun = await api(`/agent/runs/${runs[0].id}`);
-  } catch { /* no runs yet */ }
+    const last = runs.length ? await api(`/agent/runs/${runs[0].id}`) : null;
+    if (selected !== c) return;   // another claim is open by now
+    cpRun = last;
+  } catch { /* the log can't be read: start without it */ }
   renderCopilot();
-  if (cpRun && cpRun.status === "running") startCopilotPoll();
+  if (isRunning()) pollCopilot();
 }
 
-function stopCopilotPoll() { if (cpPoll) clearInterval(cpPoll); cpPoll = null; }
+function stopCopilotPoll() { clearInterval(cpPoll); cpPoll = 0; }
 
-function startCopilotPoll() {
+function pollCopilot() {
   stopCopilotPoll();
-  const id = cpRun.id;
+  const id = cpRun.id, claim = selected.claim_id;
   cpPoll = setInterval(async () => {
-    if (!selected || !cpRun || cpRun.id !== id) return stopCopilotPoll();
     try {
-      const next = await api(`/agent/runs/${id}`);
-      const changed = cpSig(next) !== cpSig(cpRun);
-      cpRun = next;
+      const run = await api(`/agent/runs/${id}`);
+      if (!selected || selected.claim_id !== claim || !cpRun || cpRun.id !== id) return stopCopilotPoll();
+      const changed = run.status !== cpRun.status || run.steps.length !== cpRun.steps.length;
+      cpRun = run;
+      if (run.status === "done") cpOpen.delete("trace");   // there is a draft or an answer to read now
       if (changed) renderCopilot();
-      if (cpRun.status !== "running") {
-        stopCopilotPoll();
-        if (cpRun.status === "done") toast(cpRun.recommendation ? "Copilot draft ready — review it" : "Copilot answered");
-        reloadSidePanels();
-      }
-    } catch { /* keep polling */ }
+      if (run.status === "running") return;
+      stopCopilotPoll();
+      if (run.status === "done") toast(run.steps[run.steps.length - 1].kind === "answer" ? "The copilot answered" : "The copilot's draft is ready", "copilot");
+      reloadHistory();
+    } catch { /* try again in a moment */ }
   }, 900);
 }
 
-// Refresh audit trail etc. without losing the copilot box state
-async function reloadSidePanels() {
-  if (!selected) return;
-  const keep = { cpRun, cpOpenSteps, cpTraceOpen, copilotDraft };
-  const msg = $("cp-msg") ? $("cp-msg").value : null;
-  await openDetail(selected.claim_id, { keepCopilot: true });
-  ({ cpRun, cpOpenSteps, cpTraceOpen, copilotDraft } = keep);
-  renderCopilot();
-  if (msg != null && $("cp-msg")) $("cp-msg").value = msg;
+/** The copilot writes in the claim's history too. Load it again without touching the forms. */
+async function reloadHistory() {
+  const c = selected;
+  const fresh = await api(`/claims/${encodeURIComponent(c.claim_id)}`).catch(() => null);
+  if (fresh && selected === c) { c.events = fresh.events; renderHistory(); }
 }
 
-async function startReview() {
-  const instr = ($("cp-instr") && $("cp-instr").value.trim()) || "";
+async function startReview(ev) {
+  ev.preventDefault();
+  const button = ev.target.querySelector("button");
+  button.disabled = true;
   try {
-    cpRun = await api("/agent/review", { claim_id: selected.claim_id, surveyor: me, instruction: instr });
-    cpOpenSteps = new Set();
-    cpTraceOpen = null;
-    copilotDraft = null;
+    cpRun = await api("/agent/review", { claim_id: selected.claim_id, instruction: $("cp-ask").value.trim() });
+    cpOpen.clear();
+    dropDraft();
     renderCopilot();
-    renderActions();
-    startCopilotPoll();
-  } catch (e) { toast(e.message); }
+    pollCopilot();
+  } catch (e) { button.disabled = false; toast(e.message, "alert"); }
 }
 
-async function askCopilot() {
-  const q = $("cp-ask").value.trim();
-  if (!q) return;
+async function askCopilot(ev) {
+  ev.preventDefault();
+  const question = $("cp-more").value.trim();
+  if (!question) return;
+  const button = ev.target.querySelector("button");
+  button.disabled = true;
   try {
-    cpRun = await api(`/agent/runs/${cpRun.id}/ask`, { surveyor: me, question: q });
-    cpTraceOpen = true;
+    cpRun = await api(`/agent/runs/${cpRun.id}/ask`, { question });
     renderCopilot();
-    startCopilotPoll();
-  } catch (e) { toast(e.message); }
+    pollCopilot();
+  } catch (e) { button.disabled = false; toast(e.message, "alert"); }
 }
 
+// ---------- using the draft ----------
 function useDraft() {
-  const rec = cpRun.recommendation;
-  const ui = DECISION_UI[rec.decision] || DECISION_UI.NEED_HUMAN_JUDGEMENT;
-  copilotDraft = { runId: cpRun.id, claimId: selected.claim_id, decision: rec.decision,
-                   amount: rec.amount_inr, message: $("cp-msg").value.trim() };
-  action = ui.action;
-  renderActions();
-  const first = (rec.reasons || [])[0];
-  const comment = ui.action === "reject"
-    ? (first ? first.point : rec.summary)
-    : ui.action === "note" ? `Copilot #${cpRun.id}: ${rec.summary}` : `Per copilot draft #${cpRun.id}: ${rec.summary}`;
-  $("comment").value = comment.slice(0, 350);
-  if ($("approve-amt") && rec.amount_inr != null) $("approve-amt").value = rec.amount_inr;
-  if ($("cust-msg")) $("cust-msg").value = copilotDraft.message;
-  $("actions").scrollIntoView({ behavior: "smooth", block: "center" });
-  $("actions").classList.add("flash");
-  setTimeout(() => $("actions") && $("actions").classList.remove("flash"), 1200);
-  toast("Draft copied into your decision form — check it, then confirm");
+  const rec = cpRun.recommendation, { action } = DECISIONS[rec.decision] || NO_DECISION;
+  copilotDraft = { runId: cpRun.id, decision: rec.decision, message: (rec.customer_message || "").trim() };
+  // a rejection's comment is the reason the customer reads, so it takes the first reason
+  const comment = action === "reject" ? (rec.reasons || [{ point: rec.summary }])[0].point : `Copilot draft ${cpRun.id}: ${rec.summary}`;
+  keep("comment", comment.slice(0, 350));
+  keep("amount", rec.amount_inr ?? undefined);
+  choose(action);
+  renderCopilot();
+  $("step").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  toast("The draft is in the form. Check it, then confirm.", "copilot");
+}
+
+/** Stop using the draft in the form. The draft itself stays. */
+function dropDraft() {
+  if (!copilotDraft) return;
+  copilotDraft = null;
+  delete typed[selected.claim_id];
+  doing = "";
+  renderStep();
+  renderCopilot();
 }
 
 async function discardDraft() {
-  const note = prompt("Why are you discarding the copilot's draft? (optional, for the log)") ;
+  const note = await ask({ title: "Drop this draft?", text: "It stays in the copilot log, marked as dropped.", field: "Why? (optional)", ok: "Drop it", cancel: "Keep it" });
   if (note === null) return;
   try {
-    cpRun = await api(`/agent/runs/${cpRun.id}/outcome`, { surveyor: me, outcome: "discarded", note });
-    copilotDraft = null;
-    renderActions();
-    toast("Draft discarded — logged");
-    reloadSidePanels();
-  } catch (e) { toast(e.message); }
+    cpRun = await api(`/agent/runs/${cpRun.id}/outcome`, { outcome: "discarded", note });
+    dropDraft();
+    renderCopilot();
+    reloadHistory();
+  } catch (e) { toast(e.message, "alert"); }
 }
 
-function clearDraft() { copilotDraft = null; renderActions(); }
+// three small parts of the decision form in claim.js
+const draftNote = () => (copilotDraft ? `<p class="using">${icon("copilot")}<span>From the copilot's draft.</span><button type="button" class="link" onclick="dropDraft()">Clear</button></p>` : "");
 
-// ---------- rendering ----------
-function clauseChip(id) {
-  const t = (cpRules || {})[String(id || "").toUpperCase()];
-  return `<span class="clause ${t ? "" : "bad"}" title="${esc(t || "Not a clause in the rulebook")}">${esc(id || "?")}</span>`;
-}
+const TELLS_CUSTOMER = ["approve", "reject", "docs"];   // only these send a message
+const draftMessage = () => (copilotDraft && TELLS_CUSTOMER.includes(doing)
+  ? `<div><label for="cust-msg">Message to ${esc(holder(selected))}</label><textarea id="cust-msg" rows="5" maxlength="1200" oninput="copilotDraft.message = this.value">${esc(copilotDraft.message)}</textarea></div>` : "");
 
-function stepRow(st) {
-  const open = cpOpenSteps.has(st.seq);
-  let icon = "•", title = "", body = "";
-  if (st.kind === "start") { icon = "🙋"; title = `<b>Asked:</b> ${esc(st.summary)}`; }
-  else if (st.kind === "human") { icon = "👤"; title = `<b>${esc(st.name)}:</b> ${esc(st.summary)}`; }
-  else if (st.kind === "llm") {
-    icon = "🧠"; title = `<span class="muted">model ${esc(st.summary)} · ${(st.ms / 1000).toFixed(1)}s</span>`;
-    if (st.result && st.result.reasoning) body = `<pre class="cp-pre">${esc(st.result.reasoning)}</pre>`;
-  } else if (st.kind === "tool") {
-    icon = TOOL_ICON[st.name] || "🔧";
-    const args = Object.values(st.args || {}).map(v => esc(JSON.stringify(v))).join(", ");
-    title = `<code class="tool">${esc(st.name)}(${args})</code> <span class="cp-sum">${esc(st.summary)}</span>`;
-    body = `<pre class="cp-pre">${esc(JSON.stringify(st.result, null, 2))}</pre>`;
-  } else if (st.kind === "recommendation") { icon = "📝"; title = `<b>Submitted draft:</b> ${esc(st.summary)}`; body = `<pre class="cp-pre">${esc(JSON.stringify(st.args, null, 2))}</pre>`; }
-  else if (st.kind === "guardrails") {
-    const fails = (st.result || []).filter(x => !x.ok).length;
-    icon = fails ? "⚠️" : "🛡"; title = `<b>Server checked the draft:</b> ${esc(st.summary)}`;
-  } else if (st.kind === "answer") { icon = "💬"; title = `<div class="cp-answer">${esc(st.summary).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")}</div>`; }
-  else if (st.kind === "error") { icon = "⛔"; title = `<b>Stopped:</b> ${esc(st.summary)}`; }
-  else if (st.kind === "wait") { icon = "⏸"; title = `<span class="muted">${esc(st.summary)}</span>`; }
-  const fresh = st.seq > cpSeen.seq ? "fresh" : "";
-  const clickable = body ? `onclick="cpToggleStep(${st.seq})" class="cp-step clickable ${st.kind} ${fresh}"` : `class="cp-step ${st.kind} ${fresh}"`;
-  return `<li ${clickable}><span class="cp-ico">${icon}</span><div class="cp-line">${title}${body && open ? body : ""}
-    ${body ? `<span class="cp-more">${open ? "hide" : "details"}</span>` : ""}</div></li>`;
-}
-
-function cpToggleStep(seq) { cpOpenSteps.has(seq) ? cpOpenSteps.delete(seq) : cpOpenSteps.add(seq); renderCopilot(); }
-function cpToggleTrace(ev) { cpTraceOpen = ev.target.open; }
-
-function recCard(run) {
-  const rec = run.recommendation;
-  const ui = DECISION_UI[rec.decision] || DECISION_UI.NEED_HUMAN_JUDGEMENT;
-  const g = run.guardrails || [];
-  const fails = g.filter(x => !x.ok);
-  const decided = DECIDED.includes(selected.status);
-  const outcome = run.outcome ? `<div class="cp-outcome o-${run.outcome}">Draft <b>${run.outcome}</b> by ${esc(run.outcome_by)}${run.outcome_note ? ` · ${esc(run.outcome_note)}` : ""}</div>` : "";
-  const fresh = !cpSeen.rec ? "fresh" : "";
-  return `<div class="cp-rec ${fresh}">
-    <div class="cp-verdict">
-      <span class="cp-dec d-${rec.decision}">${ui.icon} ${ui.label}${rec.amount_inr != null ? ` · ${inr(rec.amount_inr)}` : ""}</span>
-      <span class="cp-conf c-${rec.confidence}">${esc(rec.confidence)} confidence</span>
-      <span class="cp-guard ${fails.length ? "warn" : ""}" title="${esc(g.map(x => (x.ok ? "✓ " : "✗ ") + x.check).join("\n"))}">🛡 ${g.length - fails.length}/${g.length} checks</span>
-    </div>
-    <p class="cp-summary">${esc(rec.summary)}</p>
-    <h4>Why</h4>
-    <ul class="cp-reasons">${(rec.reasons || []).map(r => `<li>${clauseChip(r.clause)} ${esc(r.point)} <span class="cp-ev">via ${esc(r.evidence)}</span></li>`).join("")}</ul>
-    ${(rec.risks || []).length ? `<h4>Risks</h4><ul class="cp-list">${rec.risks.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
-    ${(rec.open_questions || []).length ? `<h4>For you to check</h4><ul class="cp-list q">${rec.open_questions.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
-    ${(rec.documents_to_request || []).length ? `<p><b>Documents to ask for:</b> ${rec.documents_to_request.map(d => `<span class="chip">${fmt(d)}</span>`).join("")}</p>` : ""}
-    <details class="cp-checks" ${fails.length ? "open" : ""}><summary>Server checks on this draft ${fails.length ? `<b class="warn-t">· ${fails.length} failed — fix before using</b>` : "· all passed"}</summary>
-      <ul>${g.map(x => `<li class="${x.ok ? "ok" : "no"}">${x.ok ? "✓" : "✗"} ${esc(x.check)}${x.detail ? ` <span class="muted">— ${esc(x.detail)}</span>` : ""}</li>`).join("")}</ul>
-    </details>
-    <h4>Draft message to ${esc(selected.pol.holder_first_name)} <span class="muted sm">(edit freely — nothing is sent until you confirm)</span></h4>
-    <textarea id="cp-msg" rows="4" maxlength="1200">${esc(rec.customer_message || "")}</textarea>
-    ${outcome}
-    <div class="cp-btns">
-      <button class="btn btn-sm" onclick="useDraft()" ${!canAct() || decided || run.outcome === "discarded" ? "disabled" : ""}>Use this draft →</button>
-      <button class="btn btn-sm btn-ghost" onclick="discardDraft()" ${!canAct() || run.outcome ? "disabled" : ""}>Discard</button>
-      <span class="muted sm">The copilot can't approve, reject or send anything — you do.</span>
-    </div>
-  </div>`;
-}
-
-function renderCopilot() {
-  const box = $("copilot-box");
-  if (!box || !selected) return;
-  const c = selected;
-  const eligible = COPILOT_STATUSES.includes(c.status);
-  const run = cpRun;
-  const running = run && run.status === "running";
-  if (!run || cpSeen.run !== run.id) cpSeen = { run: run ? run.id : null, seq: 0, rec: false };
-  const head = `<div class="cp-head"><h3>✨ Claims copilot</h3>
-    <span class="muted sm">${cpConfig && cpConfig.model ? esc(cpConfig.model) + " · " : ""}reads only · you decide</span></div>`;
-
-  if (!cpConfig || !cpConfig.configured) {
-    box.innerHTML = head + `<p class="cp-off">Not switched on yet. Put the Groq API key in <code>.env</code> (<code>GROQ_API_KEY=…</code>) and restart the backend.</p>
-      ${run ? "" : ""}`;
-    if (!run) return;
-  }
-
-  const startForm = eligible && !running && canAct() ? `<div class="cp-start">
-      <input id="cp-instr" maxlength="300" placeholder="Review ${c.claim_id} and tell me what to do." onkeydown="if(event.key==='Enter')startReview()">
-      <button class="btn btn-sm" onclick="startReview()" ${cpConfig && cpConfig.configured ? "" : "disabled"}>${run ? "↻ Review again" : "✨ Review this claim"}</button>
-    </div>` : "";
-
-  if (!run) {
-    box.innerHTML = head + (eligible
-      ? `<p class="muted">Investigates with read-only tools (claim, policy, claim history, payout calculator, rules R1–R8), recommends a decision with clause references and drafts the customer message.</p>
-         ${canAct() ? startForm : `<p class="lock-note">🔒 ${esc(me)} is view only</p>`}${CP_GUIDE}`
-      : `<p class="muted">The copilot reviews claims in <b>manual</b> or <b>senior review</b>. This one is ${fmt(c.status)}.</p>`);
-    return;
-  }
-
-  const traceOpen = cpTraceOpen === null ? (running || !run.recommendation) : cpTraceOpen;
-  const steps = run.steps || [];
-  const tools = steps.filter(s => s.kind === "tool").length;
-  box.innerHTML = head + `
-    <div class="cp-meta">Run #${run.id} · ${esc(run.surveyor)} · ${niceTs(run.started_at)} · ${tools} tool call${tools === 1 ? "" : "s"}${run.tokens ? ` · ${run.tokens.toLocaleString("en-IN")} tokens` : ""}
-      ${running ? `<span class="cp-live"><span class="dot"></span> working</span>` : run.status === "error" ? `<span class="cp-err-t">stopped</span>` : ""}</div>
-    <details class="cp-trace" ${traceOpen ? "open" : ""} ontoggle="cpToggleTrace(event)">
-      <summary>What the copilot did <span class="muted sm">— every model turn and tool call, click a line for the raw data</span></summary>
-      <ol class="cp-steps">${steps.map(stepRow).join("")}
-        ${running ? `<li class="cp-step thinking"><span class="cp-ico">⏳</span><div class="cp-line muted">thinking…</div></li>` : ""}</ol>
-    </details>
-    ${run.status === "error" ? `<p class="cp-error">⛔ ${esc(run.error || "The copilot stopped.")}</p>` : ""}
-    ${run.recommendation ? recCard(run) : running ? `<div class="cp-wait">Investigating ${c.claim_id}… the draft appears here.</div>` : ""}
-    ${run.recommendation && !running && canAct() ? `<div class="cp-askrow">
-      <input id="cp-ask" maxlength="400" placeholder="Ask a follow-up, e.g. “Why not fast-track?” or “What if the delay is explained?”" onkeydown="if(event.key==='Enter')askCopilot()">
-      <button class="btn btn-sm btn-ghost" onclick="askCopilot()">Ask</button></div>` : ""}
-    ${startForm}`;
-  cpSeen = { run: run.id, seq: steps.length ? steps[steps.length - 1].seq : 0, rec: !!run.recommendation };
-}
-
-// ---------- decision form hook (called by renderActions in app.js) ----------
-function draftBanner() {
-  if (!copilotDraft || copilotDraft.claimId !== (selected && selected.claim_id)) return "";
-  const ui = DECISION_UI[copilotDraft.decision] || {};
-  const wantsMsg = ["approve", "reject", "docs"].includes(action);
-  return `<div class="draft-banner">✨ Using copilot draft #${copilotDraft.runId} (${esc(ui.label || "")}) <button class="linkish" onclick="clearDraft()">clear</button></div>
-    ${wantsMsg ? `<label class="sm">Message the customer will get (from the draft — edit freely)</label>
-      <textarea id="cust-msg" rows="4" maxlength="1200">${esc(copilotDraft.message || "")}</textarea>` : ""}`;
-}
-
-// Extra fields for /status or /note when a draft is in use. Returns {error} if the message contradicts the amount.
-function draftFields() {
-  if (!copilotDraft || copilotDraft.claimId !== selected.claim_id) return {};
-  const out = { copilot_run_id: copilotDraft.runId };
-  const m = $("cust-msg");
-  if (m && m.value.trim()) {
-    out.customer_message = m.value.trim();
-    const amt = $("approve-amt") && action === "approve" ? parseInt($("approve-amt").value, 10) : null;
-    const said = [...out.customer_message.matchAll(/₹\s?([\d,]+)/g)].map(x => parseInt(x[1].replace(/,/g, ""), 10));
-    if (amt && said.length && !said.includes(amt))
-      out.error = `The message says ${inr(said[0])} but the approved amount is ${inr(amt)} — make them match.`;
+/** What a draft in use adds to the request. An error when the message names another amount than the one approved. */
+function draftFields(amount) {
+  if (!copilotDraft) return {};
+  const out = { copilot_run_id: copilotDraft.runId }, message = $("cust-msg") ? $("cust-msg").value.trim() : "";
+  if (message) {
+    out.customer_message = message;
+    const said = [...message.matchAll(/₹\s?([\d,]+)/g)].map(m => parseInt(m[1].replaceAll(",", ""), 10));
+    if (amount && said.length && !said.includes(amount)) out.error = `The message says ${inr(said[0])}, but you approve ${inr(amount)}. Make them the same.`;
   }
   return out;
 }
 
-// ---------- Copilot log page ----------
-let cpLogOpen = null;
+// ---------- what it shows ----------
+/** "B2-LATE_INTIMATION" → "Late intimation". Short numbers such as M-6 and R5 stay as they are. */
+const ruleName = id => (/^B2-|^[A-Z]{3,}$/.test(id) ? cap(id.replace("B2-", "").replaceAll("_", " ").toLowerCase()) : id);
+/** A rule's name that unfolds its text. */
+const clause = id => `<details class="clause"><summary>${esc(ruleName(String(id || "?")))}</summary><span>${esc(cpRules[String(id || "").toUpperCase()] || "There is no such rule.")}</span></details>`;
 
-async function loadCopilotLog() {
-  const wrap = $("cplog-wrap");
-  wrap.innerHTML = `<div class="empty">Loading…</div>`;
+/** One thing it did, in words. The raw answer is one click away. */
+function stepRow(s) {
+  let name = "", iconName = "think", raw = null, quiet = false;
+  if (s.kind === "tool") {
+    [name, iconName] = TOOLS[s.name] || [s.name, "file"];
+    if (s.name === "lookup_rule") name = `Looked up the rule ${Object.values(s.args || {}).map(ruleName).join(", ")}`;
+    raw = `${s.name}(${JSON.stringify(s.args || {})})\n\n${JSON.stringify(s.result, null, 2)}`;
+  } else if (s.kind === "llm") {
+    name = `Thought about it for ${(s.ms / 1000).toFixed(1)} seconds`;
+    raw = s.result && s.result.reasoning;
+    quiet = true;
+  } else if (s.kind === "wait") { [name, iconName, quiet] = ["Waited for Groq's speed limit", "pause", true]; }
+  else if (s.kind === "start") { [name, iconName] = [s.summary, "user"]; }
+  else if (s.kind === "human") { [name, iconName] = [s.summary.startsWith(s.name) ? s.summary : `${s.name}: ${s.summary}`, "user"]; }
+  else if (s.kind === "recommendation") { [name, iconName] = ["Handed in its draft", "edit"]; raw = JSON.stringify(s.args, null, 2); }
+  else if (s.kind === "guardrails") { [name, iconName] = ["The server checked the draft", "shield"]; }
+  else if (s.kind === "answer") { [name, iconName] = ["Answered", "message"]; }
+  else if (s.kind === "error") { [name, iconName] = ["Stopped", "alert"]; }
+  const line = `${icon(iconName)}<span>${esc(name)}${["tool", "guardrails", "error", "recommendation"].includes(s.kind) ? `<small>${esc(s.summary)}</small>` : ""}</span>`;
+  return `<li class="${quiet ? "quiet" : ""}">${raw ? `<details data-seq="${s.seq}" ${cpOpen.has(s.seq) ? "open" : ""}><summary>${line}${icon("down")}</summary><pre>${esc(raw)}</pre></details>` : `<div>${line}</div>`}</li>`;
+}
+
+/** The questions asked after the draft, with their answers. */
+function talk(run) {
+  const out = [];
+  let question = null;
+  (run.steps || []).forEach(s => {
+    if (s.kind === "human") question = s;
+    if (s.kind === "answer") { out.push([question ? question.summary : "", s.summary]); question = null; }
+  });
+  if (run.status === "running" && question) out.push([question.summary, ""]);
+  return out.map(([q, a]) => `<div class="talk">${q ? `<p><b>${esc(q)}</b></p>` : ""}<p>${a ? esc(a).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>") : `<span class="muted">Looking into it…</span>`}</p></div>`).join("");
+}
+
+const bullets = (title, list) => (list && list.length ? `<h3>${title}</h3><ul class="points">${list.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : "");
+
+function draftCard(run) {
+  const rec = run.recommendation, checks = run.guardrails || [], failed = checks.filter(x => !x.ok), name = esc(holder(selected));
+  const usable = canAct() && !DECIDED.includes(selected.status) && !run.outcome, inForm = copilotDraft && copilotDraft.runId === run.id;
+  const message = TELLS_CUSTOMER.includes((DECISIONS[rec.decision] || NO_DECISION).action) && rec.customer_message;
+  return `<div class="draft">
+    <p class="muted">The copilot suggests</p>
+    <h2>${(DECISIONS[rec.decision] || NO_DECISION).label}${amountText(rec)}</h2>
+    <p>${esc(rec.summary)}</p>
+    <p class="sure">${cap(esc(rec.confidence))} confidence. ${failed.length ? `<b>${plural(failed.length, "server check")} failed, see below.</b>` : `All ${checks.length} server checks passed.`}</p>
+    <h3>Why</h3><ul class="points">${(rec.reasons || []).map(r => `<li>${esc(r.point)} ${clause(r.clause)}</li>`).join("")}</ul>
+    ${bullets("Check this yourself", rec.open_questions)}
+    ${bullets("Risks", rec.risks)}
+    ${(rec.documents_to_request || []).length ? bullets("Documents to ask for", rec.documents_to_request.map(docName)) : ""}
+    ${message ? `<h3>Message to ${name}</h3><p class="letter">${esc(message)}</p>` : ""}
+    ${inForm ? `<p class="using">${icon("check")}<span>This draft is in the form. Change what you want there, then confirm.</span></p>`
+      : usable ? `<div class="draft-btns"><button class="btn" onclick="useDraft()">Use this draft</button><button class="btn quiet" onclick="discardDraft()">Drop it</button></div>` : ""}
+    ${run.outcome ? `<p class="muted">${esc(run.outcome_by)} ${{ accepted: "used this draft as it is", edited: "used this draft with changes", discarded: "dropped this draft" }[run.outcome]}${run.outcome_note ? ` (${esc(run.outcome_note)})` : ""}.</p>` : ""}
+    <details class="how" data-seq="checks" ${failed.length || cpOpen.has("checks") ? "open" : ""}><summary>What the server checked${icon("down")}</summary>
+      <ul class="checks">${checks.map(x => `<li>${icon(x.ok ? "check" : "x")}<span>${x.ok ? "" : "<b>Failed:</b> "}${esc(x.check)}${x.detail ? `<small>${esc(x.detail)}</small>` : ""}</span></li>`).join("")}</ul></details></div>`;
+}
+
+function renderCopilot() {
+  if (!selected) return;
+  const c = selected, box = $("tab-copilot"), run = cpRun, running = isRunning(), ready = cpConfig && cpConfig.configured;
+  const mayStart = ready && canAct() && !running && COPILOT_STATUSES.includes(c.status);
+  renderTabs();
+  const question = $("cp-more") ? $("cp-more").value : "";   // keep what was typed
+  const form = label => `<form class="cp-form" onsubmit="startReview(event)"><label for="cp-ask">Anything it should look at? <span class="muted">(optional)</span></label>
+    <div><input id="cp-ask" maxlength="300" placeholder="For example: is this a duplicate?"><button class="btn">${label}</button></div></form>`;
+
+  if (!run) {
+    const why = !cpConfig ? "One moment…" : !ready ? "The copilot isn't switched on. Put a GROQ_API_KEY in the .env file and run ./start.sh again."
+      : !COPILOT_STATUSES.includes(c.status) ? `The copilot helps with claims in manual or senior review. This one is: ${STATUS[c.status].toLowerCase()}.`
+      : !canAct() ? "A surveyor can ask the copilot to read this claim." : "";
+    box.innerHTML = `<div class="cp-intro">${tile("copilot")}<h2>Let the copilot read this claim first</h2>
+      <p>It reads the claim, the policy and the rules, suggests a decision and writes the message to ${esc(holder(c))}. You decide.</p>
+      ${why ? `<p class="locked">${icon("info")}<span>${esc(why)}</span></p>` : `${toPrice(c) ? `<p class="locked">${icon("info")}<span>This claim has no prices yet, so it can't suggest an amount. Enter the prices first.</span></p>` : ""}${form("Review this claim")}`}
+      ${GUIDE}</div>`;
+    return;
+  }
+
+  const steps = run.steps || [], first = running && !run.recommendation;
+  box.innerHTML = `
+    ${first ? `<h2>Reading the claim…</h2>` : ""}
+    ${run.status === "error" ? `<p class="locked">${icon("alert")}<span>${esc(run.error || "The copilot stopped.")}</span></p>` : ""}
+    ${run.recommendation ? draftCard(run) : ""}
+    ${talk(run)}
+    ${run.recommendation && !running && canAct() ? `<form class="cp-form" onsubmit="askCopilot(event)"><label for="cp-more">Ask the copilot something about this claim</label>
+      <div><input id="cp-more" maxlength="400" placeholder="For example: why not fast track?" value="${esc(question)}"><button class="btn quiet">Ask</button></div></form>` : ""}
+    <details class="trace" data-seq="trace" ${first || run.status === "error" || cpOpen.has("trace") ? "open" : ""}><summary>What it did, step by step${icon("down")}</summary>
+      <ol class="did">${steps.map(stepRow).join("")}${running ? `<li class="busy"><div>${icon("think")}<span>Working on it…</span></div></li>` : ""}</ol></details>
+    ${mayStart ? `<details class="trace" data-seq="again" ${cpOpen.has("again") || run.status === "error" ? "open" : ""}><summary>Let it read the claim again${icon("down")}</summary>${form("Review again")}</details>` : ""}
+    <p class="muted small">Asked by ${esc(run.surveyor)}, ${niceTs(run.started_at)}. Run ${run.id}, ${esc(run.model)}.</p>`;
+  rememberOpen(box);
+}
+
+/** Keep the unfolded parts unfolded when the list is drawn again. */
+function rememberOpen(box) {
+  box.querySelectorAll("details[data-seq]").forEach(d => d.addEventListener("toggle", () => {
+    const key = isNaN(d.dataset.seq) ? d.dataset.seq : Number(d.dataset.seq);
+    if (d.open) cpOpen.add(key); else cpOpen.delete(key);
+  }));
+}
+
+/** One line under the next step, so the copilot is never more than a click away. */
+function renderCopilotHint() {
+  const c = selected, run = cpRun;
+  const text = tabNow === "copilot" || !cpConfig || !cpConfig.configured || !REVIEW.includes(c.status) ? ""
+    : isRunning() ? "The copilot is reading this claim"
+    : draftWaiting() ? `The copilot suggests: <b>${(DECISIONS[run.recommendation.decision] || NO_DECISION).label}${amountText(run.recommendation)}</b>`
+    : !run && canAct() && COPILOT_STATUSES.includes(c.status) && !toPrice(c) ? "Let the copilot read it first" : "";
+  draw($("step-copilot"), text ? `<a href="${claimLink(c.claim_id, "copilot")}">${icon("copilot")}<span>${text}</span>${icon("next")}</a>` : "");
+}
+
+// ---------- the log page ----------
+async function loadCopilotLog(open = 0) {
   await cpLoadMeta();
-  $("cplog-guide").innerHTML = CP_GUIDE;
-  $("cplog-config").innerHTML = cpConfig.configured
-    ? `Model <b>${esc(cpConfig.model)}</b> via ${esc(cpConfig.provider)} · up to ${cpConfig.max_steps} steps · tools: ${cpConfig.tools.map(t => `<code>${t}</code>`).join(" ")}`
-    : `⚠ Not configured — add <code>GROQ_API_KEY</code> to <code>.env</code> and restart the backend.`;
+  let runs;
+  try { runs = (await api("/agent/runs?limit=200")).runs; } catch (e) { draw($("cplog"), problem(e.message)); return; }
+  const n = k => runs.filter(r => r.outcome === k).length;
+  if (runs.length) $("cplog-sub").textContent = `${plural(runs.length, "review")} so far. Drafts used as they were: ${n("accepted")}, with changes: ${n("edited")}, dropped: ${n("discarded")}.`;
+  draw($("cplog"), !runs.length
+    ? `<div class="empty">${tile("copilot")}<b>The copilot hasn't read a claim yet.</b><span>Open a claim in manual or senior review and go to its Copilot tab.</span></div>`
+    : `<div class="run cols" aria-hidden="true"><span>Claim</span><span>It suggested</span><span>What happened</span><span>Asked by</span></div>
+      ${runs.map(r => {
+        const checks = r.guardrails || [], failed = checks.filter(x => !x.ok).length;
+        return `<details class="runs" id="run-${r.id}" ontoggle="openRun(this, ${r.id})"><summary class="run">
+          <span><b>${esc(r.claim_id)}</b><small>Run ${r.id}</small></span>
+          <span><b>${agentName(r)}${r.recommendation ? amountText(r.recommendation) : ""}</b><small>${r.status === "error" ? esc(r.error || "") : checks.length ? (failed ? `${failed} of ${checks.length} checks failed` : `All ${checks.length} checks passed`) : ""}</small></span>
+          <span>${r.outcome ? `${{ accepted: "Used as it was", edited: "Used with changes", discarded: "Dropped" }[r.outcome]}<small>${esc(r.outcome_note || `by ${r.outcome_by}`)}</small>` : `<span class="muted">Nothing yet</span>`}</span>
+          <span>${esc(r.surveyor)}<small>${niceTs(r.started_at)}</small></span>${icon("down")}</summary><div class="run-in"></div></details>`;
+      }).join("")}`);
+  draw($("cplog-about"), `${GUIDE}<details class="guide" ontoggle="showPrompt(this)"><summary>Its instructions and tools${icon("down")}</summary><div></div></details>
+    <p class="muted small">${cpConfig.configured ? `Model ${esc(cpConfig.model)} on ${cap(esc(cpConfig.provider))}, at most ${cpConfig.max_steps} steps for one review.` : "Not switched on: put a GROQ_API_KEY in the .env file and run ./start.sh again."}</p>`);
+  if (open && $(`run-${open}`)) { $(`run-${open}`).open = true; $(`run-${open}`).scrollIntoView({ block: "center" }); }
+}
+
+async function openRun(el, id) {
+  const box = el.querySelector(".run-in");
+  if (!el.open || box.innerHTML) return;
+  box.innerHTML = `<p class="muted">Loading…</p>`;
   try {
-    const { runs } = await api("/agent/runs?limit=200");
-    if (!runs.length) { wrap.innerHTML = `<div class="empty">No copilot runs yet. Open a claim in manual or senior review and press “Review this claim”.</div>`; return; }
-    const n = k => runs.filter(r => r.outcome === k).length;
-    const withRec = runs.filter(r => r.recommendation).length;
-    wrap.innerHTML = `<div class="cp-stats">
-        <div><b>${runs.length}</b><span>runs</span></div>
-        <div><b>${runs.reduce((s, r) => s + r.tool_calls, 0)}</b><span>tool calls</span></div>
-        <div><b>${n("accepted")}</b><span>drafts accepted</span></div>
-        <div><b>${n("edited")}</b><span>edited by a person</span></div>
-        <div><b>${n("discarded")}</b><span>discarded</span></div>
-        <div><b>${withRec - n("accepted") - n("edited") - n("discarded")}</b><span>awaiting a decision</span></div>
-      </div>
-      <table class="queue cplog"><thead><tr><th>Run</th><th>Claim</th><th>Asked by</th><th>Draft</th><th>Checks</th><th>Tools</th><th>Outcome</th></tr></thead>
-      <tbody>${runs.map(r => {
-        const rec = r.recommendation, ui = rec ? DECISION_UI[rec.decision] || {} : null;
-        const g = r.guardrails || [], ok = g.filter(x => x.ok).length;
-        return `<tr onclick="cpLogToggle(${r.id})"><td><b>#${r.id}</b><div class="muted sm">${niceTs(r.started_at)}</div></td>
-          <td><b>${r.claim_id}</b></td><td>${esc(r.surveyor)}<div class="muted sm">${esc(r.model)}</div></td>
-          <td>${rec ? `${ui.icon} ${ui.label}${rec.amount_inr != null ? ` · ${inr(rec.amount_inr)}` : ""}<div class="muted sm">${esc(rec.confidence)} confidence</div>` : r.status === "running" ? "working…" : `<span class="muted">${r.status === "error" ? "⛔ " + esc((r.error || "").slice(0, 60)) : "—"}</span>`}</td>
-          <td>${g.length ? `${ok}/${g.length}` : "—"}</td><td>${r.tool_calls}</td>
-          <td>${r.outcome ? `<span class="cp-outcome o-${r.outcome}">${r.outcome}</span> <span class="muted sm">${esc(r.outcome_by || "")}</span>` : "—"}</td></tr>
-          <tr class="cplog-detail ${cpLogOpen === r.id ? "" : "hidden"}" id="cplog-${r.id}"><td colspan="7"></td></tr>`;
-      }).join("")}</tbody></table>`;
-    if (cpLogOpen) cpLogToggle(cpLogOpen, true);
-  } catch (e) { wrap.innerHTML = `<div class="empty">⚠ ${esc(e.message)}</div>`; }
+    const run = await api(`/agent/runs/${id}`);
+    box.innerHTML = `${talk(run)}<ol class="did">${run.steps.map(stepRow).join("")}</ol><a class="btn quiet s" href="${claimLink(run.claim_id, "copilot")}">Open claim ${esc(run.claim_id)}</a>`;
+  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
 
-async function cpLogToggle(id, force) {
-  const row = $(`cplog-${id}`);
-  if (!row) return;
-  if (!force && cpLogOpen === id) { row.classList.add("hidden"); cpLogOpen = null; return; }
-  document.querySelectorAll(".cplog-detail").forEach(r => r.classList.add("hidden"));
-  cpLogOpen = id;
-  row.classList.remove("hidden");
-  const run = await api(`/agent/runs/${id}`);
-  row.firstElementChild.innerHTML = `<ol class="cp-steps log">${run.steps.map(st => {
-    const args = st.kind === "tool" ? `(${Object.values(st.args || {}).map(v => esc(JSON.stringify(v))).join(", ")})` : "";
-    return `<li class="cp-step ${st.kind}"><span class="cp-ico">${st.kind === "tool" ? TOOL_ICON[st.name] || "🔧" : { start: "🙋", llm: "🧠", recommendation: "📝", guardrails: "🛡", answer: "💬", error: "⛔", human: "👤", wait: "⏸" }[st.kind] || "•"}</span>
-      <div class="cp-line"><span class="muted sm">${niceTs(st.at)}</span> ${st.kind === "tool" ? `<code class="tool">${esc(st.name)}${args}</code>` : `<b>${esc(st.kind)}</b>`} ${esc(st.summary)}</div></li>`;
-  }).join("")}</ol>
-  <button class="btn btn-sm btn-ghost" onclick="show('queue');openDetail('${run.claim_id}')">Open ${run.claim_id}</button>`;
-}
-
-async function showPrompt() {
-  const box = $("cplog-prompt");
-  if (!box.classList.contains("hidden")) { box.classList.add("hidden"); return; }
-  const p = await api("/agent/prompt");
-  box.innerHTML = `<h3>System prompt</h3><pre class="cp-pre big">${esc(p.system_prompt)}</pre>
-    <h3>Tools the copilot can call (all read-only, except submitting its draft)</h3>
-    <ul class="cp-list">${p.tools.map(t => `<li><code class="tool">${t.function.name}</code> — ${esc(t.function.description)}</li>`).join("")}</ul>`;
-  box.classList.remove("hidden");
+async function showPrompt(el) {
+  const box = el.querySelector("div");
+  if (!el.open || box.innerHTML) return;
+  try {
+    const p = await api("/agent/prompt");
+    box.innerHTML = `<p>Every tool only reads. The last one hands in the draft.</p><dl class="tools-list">${p.tools.map(t => `<div><dt>${esc(t.function.name)}</dt><dd>${esc(t.function.description)}</dd></div>`).join("")}</dl>
+      <h3>Instructions</h3><pre>${esc(p.system_prompt)}</pre>`;
+  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }

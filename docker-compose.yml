@@ -1,0 +1,88 @@
+# ClaimDesk on one machine. ./start.sh writes .env on the first run and then starts this file.
+name: claimdesk
+
+x-api: &api
+  image: claimdesk-api
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+  env_file: .env
+
+x-database: &database
+  # inside Docker the database has its own name and port; the rest comes from .env
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: 5432
+  DATABASE_URL: ""
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-claimdesk}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-claimdesk-dev}
+      POSTGRES_DB: ${POSTGRES_DB:-claimdesk}
+    ports:
+      # this machine only, never the network
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # brings the tables up to date, seeds an empty database, then exits
+  migrate:
+    <<: *api
+    environment: *database
+    command: ["sh", "-c", "alembic upgrade head && python -m backend.seed"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *api
+    environment:
+      <<: *database
+      CLAIMDESK_SLA_SCHEDULER: "off"
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["logs:/app/logs"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  web:
+    image: claimdesk-web
+    build:
+      context: .
+      dockerfile: docker/web/Dockerfile
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:3000:3000"
+      - "${WEB_BIND:-127.0.0.1}:3001:3001"
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+  # For the kit's own checker, which knows nothing about logins: no login, and a database of its own.
+  #   docker compose --profile test up -d --wait practice-api
+  #   python3 Python_CheckingScript.py http://localhost:8011
+  practice-api:
+    <<: *api
+    profiles: [test]
+    environment:
+      <<: *database
+      POSTGRES_DB: claimdesk_practice
+      APP_ENV: test
+      AUTH_ENFORCE: "false"
+      CLAIMDESK_SLA_SCHEDULER: "off"
+      GROQ_API_KEY: ""
+    command: ["sh", "-c", "alembic upgrade head && python -m backend.seed && exec gunicorn backend.main:app -k uvicorn_worker.UvicornWorker -b 0.0.0.0:8000 --no-control-socket"]
+    ports: ["127.0.0.1:8011:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+volumes:
+  postgres-data:
+  logs:
