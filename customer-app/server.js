@@ -1,4 +1,4 @@
-// ClaimDesk customer app — static server on :3000
+// GlassBox customer app — static server on :3000
 // Every /api/* request (and the /database page) is forwarded to the FastAPI backend (:8000), so the page
 // talks to its own origin: no CORS issues whether you open localhost, 127.0.0.1
 // or the machine's LAN address. Used when you run without Docker; in Docker, nginx does the same job.

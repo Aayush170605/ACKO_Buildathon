@@ -1,4 +1,4 @@
-# Settings for the test and lint tools. ClaimDesk itself is run, not installed, so there is no [project] here.
+# Settings for the test and lint tools. GlassBox itself is run, not installed, so there is no [project] here.
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,6 +1,6 @@
 # Baseline before the upgrade
 
-What ClaimDesk does today, recorded before any upgrade work. Later phases are compared with this file.
+What GlassBox does today, recorded before any upgrade work. Later phases are compared with this file.
 
 - Recorded: 16 December 2026
 - Commit: `0993d025fb5e7e0bd7caa0456c254e027e0c909f` (`main`, same as GitHub)
@@ -217,4 +217,4 @@ Indexes to keep: `policies.reg_no`, `claims.policy_no`, `claims.status`, `claim_
 Python 3.14.6, FastAPI 0.168.0, Uvicorn 0.56.0, SQLAlchemy 2.1.10, Pydantic 2.14.4, Starlette 1.10.0,
 Node 22.23.3.
 
-ClaimDesk has no Dockerfile, Compose file, image or container at this point. Everything runs directly on the Mac.
+GlassBox has no Dockerfile, Compose file, image or container at this point. Everything runs directly on the Mac.

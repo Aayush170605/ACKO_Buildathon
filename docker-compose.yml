@@ -1,4 +1,4 @@
-# ClaimDesk on one machine. ./start.sh writes .env on the first run and then starts this file.
+# GlassBox on one machine. ./start.sh writes .env on the first run and then starts this file.
 name: claimdesk
 
 x-api: &api
@@ -50,6 +50,9 @@ services:
       <<: *database
       # 2 API processes: background work is on the worker now. A value in the shell wins (load tests)
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+      # Prometheus with several processes: each writes its numbers here, /metrics adds them up.
+      # Only on the api service: the worker is one process with its own port (9101)
+      PROMETHEUS_MULTIPROC_DIR: /dev/shm/metrics
     ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
     volumes: ["logs:/app/logs"]
     depends_on:
@@ -118,6 +121,42 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
 
+  # ---- only with: docker compose --profile observability up -d   (CP-25, CP-26)
+  # Reads /metrics of the api and of every worker (found by name, so --scale worker=3 is seen).
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    profiles: ["observability"]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d"]
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"]
+    depends_on: [api]
+    restart: unless-stopped
+
+  # The dashboard, ready with no clicks: data source and dashboard come from observability/grafana/.
+  grafana:
+    image: grafana/grafana:13.4.0
+    profiles: ["observability"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: ${GRAFANA_ANONYMOUS:-false}  # true in dev (.env): look without logging in
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is missing in .env; run ./start.sh}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/claimdesk.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3002}:3000"]
+    depends_on: [prometheus]
+    restart: unless-stopped
+
 volumes:
   postgres-data:
   logs:
+  prometheus-data:
+  grafana-data:

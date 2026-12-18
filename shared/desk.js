@@ -1,4 +1,4 @@
-/* ClaimDesk: what the ops app and the database page share besides their looks.
+/* GlassBox: what the ops app and the database page share besides their looks.
    Who is logged in, calls to the API with that login, and the menu on the left.
    The page itself brings route(), which shows what the address asks for, and accountMenu(), its own entries under the name. */
 
@@ -15,7 +15,7 @@ async function call(path, options = {}) {
   try {
     r = await fetch("/api" + path, { ...options, headers: { ...options.headers, Authorization: `Bearer ${token}` } });
   } catch {
-    throw new Error("ClaimDesk can't reach its backend right now.");
+    throw new Error("GlassBox can't reach its backend right now.");
   }
   if (r.status === 401) askLogin("Your session has ended. Log in again and carry on: what you typed is still here.");
   return r;
@@ -86,7 +86,7 @@ async function login(ev) {
     if (before && before !== me) return location.reload();  // someone else now: drop what the last person typed
     route();
   } catch (e) {
-    $("login-err").textContent = e instanceof TypeError ? "ClaimDesk can't reach its backend right now." : e.message;
+    $("login-err").textContent = e instanceof TypeError ? "GlassBox can't reach its backend right now." : e.message;
   } finally { $("login-btn").disabled = false; }
 }
 

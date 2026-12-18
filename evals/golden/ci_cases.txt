@@ -1,0 +1,22 @@
+# The 20 fixed cases of the CI eval gate (CP-24), all from the test split, chosen before any run.
+# Same mix as the whole set: 6 approve, 4 reject, 4 escalate, 3 documents, 3 for a person.
+EV-001  # reject: policy ended
+EV-005  # reject: alcohol
+EV-010  # reject: wear and tear
+EV-055  # reject: duplicate of a paid claim (a person's label)
+EV-011  # documents: no driving licence
+EV-013  # documents: theft without an FIR
+EV-016  # documents: RC and photos
+EV-019  # escalate: theft
+EV-023  # escalate: total loss (flood)
+EV-025  # escalate: high value
+EV-028  # escalate: high value
+EV-029  # approve: fast track, glass
+EV-034  # approve: garage outside the network
+EV-038  # approve: zero-dep used up
+EV-046  # approve: priced by the surveyor first
+EV-049  # approve: NCB advice, the customer went ahead
+EV-056  # approve: other claim nearby, different damage (a person's label)
+EV-041  # person: quotation not priced yet
+EV-052  # person: four weeks late, no reason
+EV-058  # person: early, crack may be older than the cover

@@ -24,6 +24,7 @@ middle gets a second try, which starts that part again from the beginning.
 """
 
 import contextlib
+import hashlib
 import json
 import re
 import ssl
@@ -41,7 +42,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import models, queue, rules
+from . import metrics, models, queue, rules
 from .auth import Staff, Surveyor, acting_name
 from .idempotency import Idempotency
 from .models import engine
@@ -83,7 +84,7 @@ RULEBOOK = {
     "M-8": "Cashless repair only at network garages (network: true). At other garages the customer pays and is reimbursed.",
     "M-9": "No-claim bonus: if a claim is paid, NCB at the next renewal drops to 0%. NCB at stake = ncb_percent × base_od_premium_inr, rounded. For small claims it can cost more than the claim pays.",
     "PAYOUT": "Payout estimate: add each line after depreciation, subtract the ₹1,000 deductible, keep between ₹0 and the IDV, round to the nearest rupee. Theft: IDV − ₹1,000.",
-    "B1": "Documents by claim type: accident RC, DRIVING_LICENCE, REPAIR_ESTIMATE, PHOTOS; theft RC, DRIVING_LICENCE, FIR, BOTH_KEYS; flood RC, PHOTOS, REPAIR_ESTIMATE; glass RC, PHOTOS, REPAIR_ESTIMATE. (Fire: RC, PHOTOS, REPAIR_ESTIMATE — ClaimDesk's documented assumption.)",
+    "B1": "Documents by claim type: accident RC, DRIVING_LICENCE, REPAIR_ESTIMATE, PHOTOS; theft RC, DRIVING_LICENCE, FIR, BOTH_KEYS; flood RC, PHOTOS, REPAIR_ESTIMATE; glass RC, PHOTOS, REPAIR_ESTIMATE. (Fire: RC, PHOTOS, REPAIR_ESTIMATE — GlassBox's documented assumption.)",
     "B2-EARLY_CLAIM": "Flag EARLY_CLAIM: incident is less than 15 days after the policy start_date.",
     "B2-LATE_INTIMATION": "Flag LATE_INTIMATION: reported_at date is more than 7 days after incident_date.",
     "B2-DUPLICATE_SUSPECTED": "Flag DUPLICATE_SUSPECTED: another claim on the same policy (not REJECTED or AUTO_CLOSED) has an incident date within 3 days of this one.",
@@ -104,7 +105,7 @@ RULEBOOK = {
 
 # ---------------------------------------------------------------- system prompt
 
-SYSTEM_PROMPT = """You are ClaimDesk Copilot, a claims reviewer assistant for the SureDrive motor-insurance ops team (India). Today is <today>.
+SYSTEM_PROMPT = """You are GlassBox Copilot, a claims reviewer assistant for the SureDrive motor-insurance ops team (India). Today is <today>.
 A human surveyor asked you to review ONE car insurance claim that is in MANUAL_REVIEW or SENIOR_REVIEW. Your job: investigate it with your tools, recommend what the surveyor should do, explain why with clause references, and draft the message to the customer. The surveyor decides — you only recommend.
 
 HOW TO WORK
@@ -386,6 +387,9 @@ def _fn(name, desc, props, required):
 CLAIM_ID = {"claim_id": {"type": "string", "description": "The claim you were asked to review, or another one from get_policy_claims"}}
 POLICY_NO = {"policy_no": {"type": "string", "description": "The policy_no from get_claim"}}
 REQUIRED_TOOLS = ["get_claim", "check_rules", "calculate_payout"]
+TEMPERATURE = 0.1
+# Which instructions a run used: the template without today's date, so the same prompt has the same hash every day (CP-23)
+PROMPT_HASH = hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:12]
 DECISIONS = ["APPROVE", "REJECT", "REQUEST_DOCUMENTS", "ESCALATE_SENIOR", "NEED_HUMAN_JUDGEMENT"]
 
 TOOLS = [
@@ -614,7 +618,7 @@ def _retry_after(e: urllib.error.HTTPError, text: str) -> float:
 
 def chat(cfg: dict, messages: list[dict], on_wait=None) -> dict:
     # max_tokens counts against Groq's tokens-per-minute budget even if unused, so keep it modest
-    body = {"model": cfg["model"], "messages": messages, "tools": TOOLS, "tool_choice": "auto", "temperature": 0.1, "max_tokens": 1200}
+    body = {"model": cfg["model"], "messages": messages, "tools": TOOLS, "tool_choice": "auto", "temperature": TEMPERATURE, "max_tokens": 1200}
     if cfg["model"].startswith("openai/gpt-oss"):
         body["reasoning_effort"] = "low"
     data = json.dumps(body, separators=(",", ":")).encode()
@@ -714,6 +718,7 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
     with Session(engine) as s:
         run = s.get_one(models.AgentRun, run_id)
         claim_id, tokens = run.claim_id, run.tokens
+        sent, written = run.prompt_tokens, run.completion_tokens
         for st in s.execute(select(models.AgentStep).where(models.AgentStep.run_id == run_id, models.AgentStep.kind == "tool")).scalars():
             tools_called.add(st.name)
     nudged = False
@@ -722,7 +727,11 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
         for _ in range(cfg["max_steps"]):
             resp = chat(cfg, messages, on_wait=lambda w: _step(run_id, "wait", summary=f"Waiting for the speed limit, going on in {w:.0f} seconds"))
             msg = _plain((resp.get("choices") or [{}])[0].get("message") or {})
-            tokens += (resp.get("usage") or {}).get("total_tokens", 0)
+            usage = resp.get("usage") or {}
+            tokens += usage.get("total_tokens", 0)
+            sent += usage.get("prompt_tokens", 0)
+            written += usage.get("completion_tokens", 0)
+            metrics.llm_call(cfg["model"], usage, resp.get("ms", 0))
             calls = msg.get("tool_calls") or []
             thought = (msg.get("reasoning") or "").strip()
             _step(
@@ -744,7 +753,7 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
                     for c in calls
                 ]
             messages.append(assistant)
-            _save(run_id, messages_json=messages, tokens=tokens)
+            _save(run_id, messages_json=messages, tokens=tokens, prompt_tokens=sent, completion_tokens=written)
 
             if not calls:
                 text = (msg.get("content") or "").strip()
@@ -797,6 +806,7 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
                     with Session(engine) as s:
                         checks = guardrails(s, claim_id, args, tools_called)
                     failed = [x for x in checks if not x["ok"]]
+                    metrics.guardrail_failures(checks)
                     if failed and not retried:  # one chance to fix it, with the server's reasons
                         retried = True
                         _step(
@@ -875,6 +885,7 @@ def _loop(run_id: int, cfg: dict, messages: list[dict], follow_up: bool) -> None
 
 def _finish(run_id: int, status: str, error: str | None = None) -> None:
     _save(run_id, status=status, finished_at=now_ist(), error=error)
+    metrics.copilot_reviews.labels(status).inc()
 
 
 def _audit(claim_id: str, run_id: int) -> None:
@@ -928,6 +939,7 @@ def _start_over(run_id: int, payload: dict) -> None:
         r = s.get_one(models.AgentRun, run_id)
         r.messages_json = r.messages_json[: payload["messages"]]
         r.tokens = payload["tokens"]
+        r.prompt_tokens, r.completion_tokens = payload.get("prompt_tokens", 0), payload.get("completion_tokens", 0)
         if r.recommendation_json and not payload.get("follow_up"):
             r.recommendation_json = r.guardrails_json = None
         s.execute(delete(models.AgentStep).where(models.AgentStep.run_id == run_id, models.AgentStep.seq > payload["steps"]))
@@ -978,7 +990,15 @@ def _close_if_lost(s: Session, r: models.AgentRun) -> None:
 
 
 def _enqueue(s: Session, r: models.AgentRun, kind: str, steps: int) -> None:
-    payload = {"run_id": r.id, "messages": len(r.messages_json), "steps": steps, "tokens": r.tokens, "follow_up": kind == FOLLOW_UP}
+    payload = {
+        "run_id": r.id,
+        "messages": len(r.messages_json),
+        "steps": steps,
+        "tokens": r.tokens,
+        "prompt_tokens": r.prompt_tokens,
+        "completion_tokens": r.completion_tokens,
+        "follow_up": kind == FOLLOW_UP,
+    }
     r.job_id = queue.enqueue(s, kind, payload, max_attempts=2)  # a second try only after a worker died
 
 
@@ -998,6 +1018,10 @@ def _run_dict(r: models.AgentRun, s, with_steps: bool = True) -> dict:
         "finished_at": r.finished_at,
         "error": r.error,
         "tokens": r.tokens,
+        "prompt_tokens": r.prompt_tokens,
+        "completion_tokens": r.completion_tokens,
+        "prompt_hash": r.prompt_hash,
+        "temperature": r.temperature,
         "recommendation": r.recommendation_json,
         "guardrails": r.guardrails_json,
         "outcome": r.outcome,
@@ -1081,6 +1105,8 @@ def start_review(body: ReviewBody, user: Surveyor, request: Request) -> Any:
             status="running",
             started_at=now_ist(),
             messages_json=messages,
+            prompt_hash=PROMPT_HASH,
+            temperature=TEMPERATURE,
         )
         try:
             with s.begin_nested():

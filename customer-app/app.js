@@ -1,4 +1,4 @@
-/* ClaimDesk customer app, plain JavaScript. Icons, messages and the backend banner come from shared/ui.js.
+/* GlassBox customer app, plain JavaScript. Icons, messages and the backend banner come from shared/ui.js.
    All calls go to /api on this same origin; nginx (or server.js, without Docker)
    forwards them to the FastAPI backend, which reads and writes the shared database.
 
@@ -100,7 +100,7 @@ async function api(path, body, key) {
   try {
     r = await fetch(API + path, body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) });
   } catch {
-    throw new Error("We can't reach ClaimDesk right now. Check your connection and try again.");
+    throw new Error("We can't reach GlassBox right now. Check your connection and try again.");
   }
   const data = await r.json().catch(() => ({}));
   if (r.status === 401 && sentToken) { sessionEnded(); throw new Error(SESSION_OVER); }
@@ -1095,7 +1095,7 @@ function who(actor) {
   if (actor === "engine") return "Automatic check";
   if (actor === "sla") return "Reminder";
   if (actor.startsWith("ops:")) return `${actor.slice(4)} from our claims team`;
-  return "ClaimDesk";
+  return "GlassBox";
 }
 
 function friendlyNote(e) {

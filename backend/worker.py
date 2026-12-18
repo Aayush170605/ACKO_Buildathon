@@ -24,11 +24,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from prometheus_client import start_http_server
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from . import models, queue
+from . import metrics, models, queue
 from .models import engine
 from .settings import settings
 
@@ -37,6 +38,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 HEARTBEAT_SECONDS = 15  # how often a running job and the worker itself say they are alive
 ALIVE_SECONDS = 60  # a worker not seen for this long counts as gone
 CLEAN_UP_SECONDS = 3600
+METRICS_SECONDS = 15  # how often the queue depth is read for Prometheus
 
 
 class Busy(Exception):  # noqa: N818 - not an error: the job waits
@@ -128,12 +130,15 @@ class Worker:
             outcome = "busy" if queue.release(job, b.delay) else "ignored (no longer ours)"
         except Exception as e:  # noqa: BLE001 - any failure is recorded on the job, the worker carries on
             error = f"{type(e).__name__}: {e}"
+            metrics.job_failures.labels(job.kind).inc()
             state = queue.fail(job, error)
             outcome = state or "ignored (no longer ours)"
             if state == "dead":
                 self.tell_dead(job, error)
         finally:
             beat.set()
+        seconds = time.monotonic() - started
+        metrics.job_duration.labels(job.kind, outcome.split(" ")[0]).observe(seconds)  # "ignored (no longer ours)" → ignored
         self.log("job", job=job.id, kind=job.kind, attempt=job.attempts, ms=int((time.monotonic() - started) * 1000), outcome=outcome)
         return outcome
 
@@ -174,6 +179,8 @@ class Worker:
             schedule_sla()
         if self._is_due("clean", CLEAN_UP_SECONDS):
             queue.clean_up()
+        if self._is_due("metrics", METRICS_SECONDS):
+            sample_metrics()
 
     # --- the loop
 
@@ -230,6 +237,19 @@ def healthy(host: str | None = None) -> bool:
         return s.execute(mine.limit(1)).first() is not None
 
 
+def sample_metrics() -> None:
+    """Jobs by kind and status, and messages not emailed yet, read from the database (CP-25)."""
+    with Session(engine) as s:
+        rows = [
+            (k, st, n)
+            for k, st, n in s.execute(select(models.Job.kind, models.Job.status, func.count()).group_by(models.Job.kind, models.Job.status))
+        ]
+        pending = (
+            s.scalar(select(func.count()).select_from(models.Notification).where(models.Notification.delivery_status.in_(("pending", "failed")))) or 0
+        )
+    metrics.sample_queue(rows, pending, list(HANDLERS))
+
+
 def main(argv: list[str] | None = None) -> None:
     args = argv if argv is not None else sys.argv[1:]
     if args == ["--health"]:
@@ -240,6 +260,8 @@ def main(argv: list[str] | None = None) -> None:
         return
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     load_handlers()
+    metrics.start_at_zero(settings.groq_model, sorted(HANDLERS))
+    start_http_server(metrics.WORKER_PORT)  # Prometheus reads this worker's numbers at :9101/metrics
     worker = Worker()
     signal.signal(signal.SIGTERM, worker.stop)
     signal.signal(signal.SIGINT, worker.stop)

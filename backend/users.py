@@ -153,7 +153,7 @@ def ask_password() -> str:
 
 
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="python -m backend.users", description="Manage the staff logins of ClaimDesk.")
+    p = argparse.ArgumentParser(prog="python -m backend.users", description="Manage the staff logins of GlassBox.")
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("list", help="show every login")
     a = sub.add_parser("add", help="add a login (asks for the password)")

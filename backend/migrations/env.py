@@ -1,4 +1,4 @@
-"""Connects Alembic to ClaimDesk's models and to the database in the settings."""
+"""Connects Alembic to GlassBox's models and to the database in the settings."""
 
 from logging.config import fileConfig
 

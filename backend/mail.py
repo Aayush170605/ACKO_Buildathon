@@ -23,7 +23,7 @@ from .worker import handles
 KIND = "outbox_dispatch"
 DOMAIN = "@example.test"
 TEAM = "ops-team" + DOMAIN
-SENDER = "ClaimDesk <claims@claimdesk.example.test>"
+SENDER = "GlassBox <claims@glassbox.example.test>"
 LOCAL_HOSTS = ("mailpit", "localhost", "127.0.0.1")
 TRIES = 10  # with the queue's backoff: about an hour and a half before it gives up
 SUBJECTS = {
@@ -69,7 +69,7 @@ def email(n_id: int, to: str, template: str, claim_id: str, message: str) -> Ema
     m["From"], m["To"] = SENDER, to
     m["Subject"] = SUBJECTS.get(template, "About your claim {claim}").format(claim=claim_id)
     m["Message-ID"] = f"<notification-{n_id}@claimdesk.local>"  # the same for every try, so a repeat is easy to spot
-    m.set_content(f"{message}\n\nClaim {claim_id}\n\nClaimDesk is a demo. The people, policies and garages in it are made up.\n")
+    m.set_content(f"{message}\n\nClaim {claim_id}\n\nGlassBox is a demo. The people, policies and garages in it are made up.\n")
     return m
 
 

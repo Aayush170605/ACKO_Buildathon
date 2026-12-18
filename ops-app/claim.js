@@ -1,4 +1,4 @@
-/* ClaimDesk ops app: the page of one claim.
+/* GlassBox ops app: the page of one claim.
    Left: what happened, the payout, the documents and the policy (or the copilot, or the history).
    Right: the next step for this claim, and only the form that step needs.
    Pricing a quotation gets the whole page: the garage's file on the left, its lines on the right. */

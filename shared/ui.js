@@ -1,4 +1,4 @@
-/* ClaimDesk: what the customer app, the ops app and the database page have in common.
+/* GlassBox: what the customer app, the ops app and the database page have in common.
    Icons, small helpers, our own question windows and messages, and the "backend is down" banner. */
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -172,7 +172,7 @@ function watchBackend(onBack) {
   const bar = document.createElement("div");
   bar.className = "conn-bar hidden";
   bar.setAttribute("role", "alert");
-  bar.innerHTML = `${icon("alert")}<span>ClaimDesk can't reach its backend, so nothing can be loaded or saved right now. Start it with <code>./start.sh</code></span>`;
+  bar.innerHTML = `${icon("alert")}<span>GlassBox can't reach its backend, so nothing can be loaded or saved right now. Start it with <code>./start.sh</code></span>`;
   document.body.prepend(bar);
   const check = async () => {
     let ok = false;

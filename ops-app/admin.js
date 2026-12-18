@@ -1,4 +1,4 @@
-/* ClaimDesk ops app: the Admin page (localhost:3001/admin, or #admin). Who can log in and what each person may do.
+/* GlassBox ops app: the Admin page (localhost:3001/admin, or #admin). Who can log in and what each person may do.
    Only the ops lead sees it in the menu, and the API checks that again on every call (backend/admin_users.py).
    The same rules apply to the command python -m backend.users, for example: there is always one ops lead. */
 
@@ -26,7 +26,7 @@ async function loadAdmin() {
 
 function renderPeople() {
   const { users, events } = people, on = users.filter(u => u.active).length;
-  $("people-sub").textContent = `${plural(on, "person", "people")} can log in to ClaimDesk. A change counts at once: nobody has to log in again.`;
+  $("people-sub").textContent = `${plural(on, "person", "people")} can log in to GlassBox. A change counts at once: nobody has to log in again.`;
   draw($("people"), users.map(personRow).join(""));
   $("people-log-box").hidden = false;
   draw($("people-log"), events.length ? events.map(changeRow).join("") : `<li class="muted">No changes yet. When you add a person, it shows up here.</li>`);

@@ -1,4 +1,4 @@
-/* ClaimDesk: the frame of the ops app and the database page. A menu on the left, the page beside it, and the login.
+/* GlassBox: the frame of the ops app and the database page. A menu on the left, the page beside it, and the login.
    Colours, buttons, fields and windows are in theme.css. */
 body { display: grid; grid-template-columns: 272px minmax(0, 1fr); align-content: start; min-height: 100dvh; }
 .conn-bar { grid-column: 1 / -1; }

@@ -1,10 +1,10 @@
-# ClaimDesk — Project Guide (AGENTS.md)
+# GlassBox — Project Guide (AGENTS.md)
 
 Reference this file before building anything. Hackathon: ACKO AI-led Buildathon, 12 Dec 2026.
 Repo: https://github.com/Aayush170605/ACKO_Buildathon.git (user commits/pushes only).
 
 ## Product
-ClaimDesk — car insurance claims, both sides:
+GlassBox — car insurance claims, both sides:
 - **Customer app** (port 3000): stress-free claim filing + tracking, as a one-question-per-screen wizard: policy lookup (policy no. + vehicle reg) → claim type → date/description/quick checks → repair (upload the garage's quotation, or pick a garage) → documents → review & submit. **The customer never types repair prices** (12 Dec decision); the brief allows "or let the garage add them". Track: clear status timeline, what's needed from customer (upload quotation / send docs / NCB choice), what happens next, payout breakdown once priced.
 - **Ops app** (port 3001): claims queue with real filters/sorting; claim detail (policy, vehicle, docs, estimate, history); status change + notes; every change in an audit trail. Human-in-the-loop decisions only.
 - **Backend API + PostgreSQL** (port 8000): all data flows through here. Both apps share one DB.
@@ -15,7 +15,11 @@ A claim filed at 3000 must appear in 3001's queue. No customer/ops toggle, no se
 
 **17 Dec: customers have accounts.** Read "Customer accounts" near the end: email + password login, signup together with the first car's insurance, Add Vehicle Insurance, and a car page instead of typing a policy number. Where older notes describe the policy step, the policy lookup or demo dropdowns, that section wins.
 
+**18 Dec: the app is called GlassBox** (written exactly so: capital G and B, no space), formerly ClaimDesk. Use GlassBox in every page, text and doc. Lower-case technical names stay `claimdesk` (database and user, Docker project and volumes, `CLAIMDESK_SLA_SCHEDULER`, `CLAIMDESK_DB`, browser storage keys, `claimdesk.local` message ids) so existing data, settings and sessions keep working. Left unchanged on purpose: `Python_CheckingScript.py` (kit), `PRODUCT_NOTE.md`, the older lines of `DECISION_LOG.md`, `docs/openapi-baseline.json` and `load/results/` (records of their day). Screenshots taken before 18 Dec still show ClaimDesk.
+
 **17 Dec: the customer app, the ops app and `/database` have a new design.** Read "New design" near the end before changing a page. Where the notes of 12 Dec describe screens, that section wins.
+
+**17 Dec: the copilot is measured, and the stack has metrics.** Read "Upgrade, phase 3" at the end: golden set, eval runner and gate, Prometheus and Grafana.
 
 **17 Dec: background work runs on a worker.** Read "Upgrade, phase 2" at the end: job queue in PostgreSQL, copilot and SLA on the worker, Idempotency-Key, claim versions, email through Mailpit, load test. Where older notes mention a thread, the in-API scheduler or one API process, that section wins.
 
@@ -53,6 +57,7 @@ Rules: flat colours only (no gradients), white text on primary/secondary, dark t
 browser ──► web (nginx, 3000 customer + 3001 ops) ──► api (FastAPI, gunicorn, 8000) ──► postgres 16 (5433 on this machine)
             serves the pages, forwards /api and /database        migrate runs first: alembic upgrade head + seed
                                                     worker × n (python -m backend.worker) ──► postgres (jobs) · Groq · mailpit (SMTP 1025, UI 8025)
+optional (--profile observability): prometheus :9090 reads api:8000/metrics + worker:9101 (DNS) · grafana :3002
 Without Docker the two server.js files do nginx's job.
 ```
 
@@ -232,7 +237,7 @@ One look for the customer app, the ops app and `/database`. Asked for because th
 - **Words:** say what happened and what to do next. Status and flag names are translated in `STATUS`, `FLAGS` and `DECISIONS`; reasons come from the rules in plain sentences (`rules.py`, `why`). Keep the engine's reason behind "The rule behind it"
 - **Every screen works from 320 px to 1,600 px**, with the keyboard, with a visible focus, and without motion when the system asks for that. On touch screens buttons and links are at least 44 px high (`pointer: coarse` in `theme.css`; only the cells of the database grid are denser). Fields use 16 px text
 - **Copilot texts:** the payout tool returns `customer_pays_inr` (garage total − payout). Before 17 Dec the instructions said a cashless customer pays only the ₹1,000, which is wrong without zero-dep. The instructions carry today's date and name no real claim ids, because the model once priced the example instead of the claim
-- **Screenshots** in `docs/screenshots/` (01–19) were taken on 17 Dec from a test stack; 12–15 show real Groq reviews. Retake them when a page changes
+- **Screenshots** in `docs/screenshots/` (01–19) were taken on 17 Dec from a test stack; 12–15 show real Groq reviews. Deleted on 18 Dec: the README's screenshots replace them. Retake those when a page changes
 
 ## Upgrade, phase 1 (16 Dec 2026)
 - **Settings** (`backend/settings.py`): the only place that reads the environment. A real variable beats `.env`, an empty value means the default, no `APP_ENV` means `prod`. The API refuses to start without a `JWT_SECRET` of 32+ characters, or with `AUTH_ENFORCE=false` outside dev/test
@@ -253,10 +258,13 @@ One look for the customer app, the ops app and `/database`. Asked for because th
 ## Run
 ```
 ./start.sh              # everything in Docker; also creates or completes .env. Run it again after changing code
+./start.sh --pull       # the same with the images from Docker Hub (aayushdevelops/glassbox-api, glassbox-web; ARM64 only)
 docker compose down     # stop, data is kept
 docker compose logs -f api
 ```
 Without Docker: see "Run it without Docker" in README.md.
+
+**README (18 Dec):** written from scratch for the public repo. It never mentions the event it was built for (only the repo URL carries that name). Its screenshots are `docs/screenshots/customer-*`, `ops-*`, `database.png`, `email-inbox.png`, `grafana-dashboard.png`, `prometheus-*` (taken 18 Dec from the Docker Hub images); the older numbered `01–22` files and `grafana.png` were deleted on 18 Dec. Limitations go only in its last section, "To be worked upon". Numbers in it must come from a file in the repo, as everywhere else.
 
 ## Customer accounts (17 Dec 2026)
 Asked for because finding a policy by number + registration every time was poor. One customer, many cars, every claim leads back to one person.
@@ -281,4 +289,13 @@ Asked for because finding a policy by number + registration every time was poor.
 - **Load test** (`load/`, k6 in Docker on the Compose network against nginx, never the copilot): `smoke.js` (1 user, 30 s) and `load.js` (up to 50 users). Raw output in `load/results/`, numbers and method in `docs/PERFORMANCE.md`. Never quote a number that isn't in `load/results/`
 - **Tests (17 Dec, phase 2):** 769 tests, 97% coverage; `Demo_CheckingScript.py` 53/53 with a Groq key (the live review ran on the worker); `Python_CheckingScript.py` 7/7 on `practice-api` (`PRACTICE_PORT` moves it off 8011); load test 3 runs × ~11,200 requests, 0 failed, median p95 15.5 ms
 - **Checked in Docker (17 Dec, own Compose project on other ports):** 3 workers sent 300 emails, about 100 each, none twice; a worker killed (SIGKILL) mid-job (Docker does not restart a container killed by hand; `up -d --scale worker=3` brings it back): another took it over after the timeout, the email arrived once; Mailpit stopped: the claim was filed, the email went out on the next try; PostgreSQL stopped 30 s: the API answered 503, then 200 one second after it was back, workers logged the outage and carried on without a restart; the hourly SLA run fired at the full hour and emailed its six messages; through nginx `If-Match` and `Idempotency-Key` arrive unchanged; a stale ops page shows the conflict message, Reload shows the new state and keeps the form. One live Groq review ended "stopped without handing in a suggestion" (the model answered in text twice; the Level 3 loop nudges once) — the worker side was fine, and the checker's live run finished with a draft
+
+## Upgrade, phase 3 (17 Dec 2026)
+- **D8, D9 taken as recommended.** Claims outside review are moved to MANUAL_REVIEW through the normal status endpoint before the copilot looks (the engine reason stays). The Groq budget is spread over days when the daily cap needs it; the CI eval gate is started by hand
+- **Golden set** (`evals/golden/`): 60 hand-written cases on the 12 policies (`build.py` → `claims.jsonl`), split fixed before any run: every 3rd case dev (20), the rest test (40). Labels come from the engine (`label.py`, which files each case on a freshly reset database), except the 11 R5 cases, labelled by a person with a reason in `note`. `label.py --check` and `tests/test_golden.py` (all 60, in-process) fail when the engine and a label disagree. Read `evals/golden/README.md` before changing a case. Never label with the model being evaluated
+- **Runner** (`evals/run_eval.py`, client in `evals/client.py`): reset → file → price → customer's choice → D8 → `POST /api/agent/review` → wait for the worker, one case at a time, resumable (`--resume`). A daily limit, outage or lost worker is "not run" and never scored; a model that stops without a draft is scored as wrong. Drafts refused because the required tools weren't called are counted apart from first-draft checks. Writes `evals/results/<stamp>-<model>-<subset>.jsonl` and `-summary.json`. `agent_runs` gained `prompt_tokens`, `completion_tokens`, `prompt_hash` (sha256 of the instruction template, 12 characters) and `temperature` (migration 0010)
+- **Gate** (`evals/gate.py`, `.github/workflows/eval.yml`, `evals/baseline.json`): the 20 cases of `evals/golden/ci_cases.txt`; fails if agreement drops more than 5 points (one case = 5 points: one more wrong passes, two fail), if any final draft fails the checks, or if not all 20 could be scored. Manual dispatch only; the first step looks for the `GROQ_API_KEY` secret and skips cleanly without it. `baseline.json` changes only in a commit that says why
+- **Metrics** (`backend/metrics.py`, prometheus-client 0.27.0): API middleware labels by route template (`request.scope["route"].path`, else `unmatched`), method and status class. `GET /metrics` is Public in `docs/rbac.md` but not forwarded by nginx. The API uses multiprocess mode (`PROMETHEUS_MULTIPROC_DIR=/dev/shm/metrics` on the api service only; `backend/gunicorn.conf.py` empties it at start and marks stopped processes dead). Worker: port 9101, job duration and failures, queue depth and unsent email sampled every 15 s, LLM tokens and call time, finished reviews, failed draft checks by check name. Never put a claim id, user or raw path in a label
+- **Tests (17 Dec, phase 3):** 856 tests, 97% coverage (incl. the 60 golden labels in-process); `Python_CheckingScript.py` 7/7; `Demo_CheckingScript.py` 51/53 (the two live-copilot checks hit Groq's daily limit). First eval: 11 of 20 CI cases, 63.6% agreement, `evals/results/2026-12-17-gpt-oss-120b-ci.jsonl`; no `baseline.json` until a complete run
+- **Grafana** (`observability/`): Prometheus v3.17.0 and Grafana 13.4.0 under the `observability` profile. Data source and the 16-panel dashboard are files (`observability/grafana/dashboards/claimdesk.json`). Queue depth uses max() because every worker reports the same table. Anonymous viewer only when `GRAFANA_ANONYMOUS=true` (dev); `start.sh` makes `GRAFANA_ADMIN_PASSWORD`
 

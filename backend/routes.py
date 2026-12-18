@@ -1,4 +1,4 @@
-"""ClaimDesk API routes: policies, garages, claims CRUD, status updates with audit trail."""
+"""GlassBox API routes: policies, garages, claims CRUD, status updates with audit trail."""
 
 import base64
 import binascii
@@ -589,7 +589,7 @@ def create_claim(body: NewClaim, user: Filer, request: Request) -> Any:
     check_policy(user, body.policy_no)
     if user.is_customer and (body.claim_id or body.reported_at):
         # posting an existing id replaces that claim, so a customer can't choose one
-        raise HTTPException(422, "claim_id and reported_at are set by ClaimDesk. Leave them out.")
+        raise HTTPException(422, "claim_id and reported_at are set by GlassBox. Leave them out.")
     idem = Idempotency(request, user, body)
     with db() as s:
         if seen := idem.replay(s):

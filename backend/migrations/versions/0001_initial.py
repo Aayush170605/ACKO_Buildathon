@@ -1,4 +1,4 @@
-"""The eight tables ClaimDesk had on SQLite, plus the sequence that numbers new claims.
+"""The eight tables GlassBox had on SQLite, plus the sequence that numbers new claims.
 
 Revision: 0001
 After: nothing, this is the first one

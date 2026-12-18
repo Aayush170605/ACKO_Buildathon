@@ -11,6 +11,7 @@ an endpoint that is missing here, or whose rule changed, fails the build (`tests
 | Endpoint | public | customer | viewer | surveyor | ops_lead |
 |---|---|---|---|---|---|
 | `GET /api/health` | yes | yes | yes | yes | yes |
+| `GET /metrics` | yes | yes | yes | yes | yes |
 | `POST /api/auth/login` | yes | yes | yes | yes | yes |
 | `POST /api/auth/customer` | yes | yes | yes | yes | yes |
 | `POST /api/auth/signup` | yes | yes | yes | yes | yes |
@@ -57,6 +58,8 @@ an endpoint that is missing here, or whose rule changed, fails the build (`tests
 | `POST /api/db/table/{table}/delete` | - | - | - | - | dev |
 | `POST /api/db/sql` | - | - | - | - | dev |
 | `GET /api/db/data-check` | - | - | - | - | dev |
+
+`GET /metrics` holds counts and timings only (by route template, never a claim id or a user). It is on the API port, which is open to this machine only, and nginx does not forward it, so it is not reachable on :3000 or :3001. Prometheus reads it inside the Compose network.
 
 ## What a customer sees of a claim
 

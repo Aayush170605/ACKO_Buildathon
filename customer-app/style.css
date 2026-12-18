@@ -1,4 +1,4 @@
-/* ClaimDesk customer app: layout. Colours, buttons, fields and windows are in shared/theme.css. */
+/* GlassBox customer app: layout. Colours, buttons, fields and windows are in shared/theme.css. */
 :root { --shade: #E58FD0; }
 .wrap { width: min(1240px, 100%); margin-inline: auto; padding-inline: 32px; }
 .lead { color: var(--muted); font-size: 1.0625rem; margin-top: 10px; max-width: 60ch; }

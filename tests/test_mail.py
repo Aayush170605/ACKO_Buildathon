@@ -57,6 +57,7 @@ def due_now(session):
     session.commit()
 
 
+@pytest.mark.usefixtures("filed_on_12_dec")
 def test_a_fast_track_claim_is_emailed_by_the_worker(api, smtp):
     claim = api.customer("MP-1004").post("/api/claims", FAST_TRACK).json()
     assert claim["status"] == "FAST_TRACK_APPROVED"

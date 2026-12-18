@@ -1,4 +1,4 @@
-/* ClaimDesk ops app: the claims copilot (Level 3B).
+/* GlassBox ops app: the claims copilot (Level 3B).
    It only reads, with tools that run on the backend. It drafts; the surveyor uses the draft, changes it or drops it.
    Everything it did is shown here, step by step, and kept in the copilot log. */
 

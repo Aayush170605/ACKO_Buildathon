@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#8E1EA2" />
-  <title>ClaimDesk Database</title>
+  <title>GlassBox Database</title>
   <link rel="icon" type="image/svg+xml" href="/shared/logo.svg" />
   <link rel="stylesheet" href="/shared/theme.css" />
   <link rel="stylesheet" href="/shared/desk.css" />
@@ -88,12 +88,12 @@
   <!-- small screens only: the menu slides in from here -->
   <header class="bar">
     <button class="icon-btn" onclick="openMenu(true)" aria-label="Open the menu" aria-controls="side"><i data-i="menu"></i></button>
-    <a class="logo" href="#table/claims"><i data-i="logo"></i>ClaimDesk <small>Database</small></a>
+    <a class="logo" href="#table/claims"><i data-i="logo"></i>GlassBox <small>Database</small></a>
   </header>
 
   <aside class="side" id="side">
     <div class="side-top">
-      <a class="logo" href="#table/claims"><i data-i="logo"></i>ClaimDesk <small>Database</small></a>
+      <a class="logo" href="#table/claims"><i data-i="logo"></i>GlassBox <small>Database</small></a>
       <button class="icon-btn" onclick="openMenu(false)" aria-label="Close the menu"><i data-i="x"></i></button>
     </div>
     <nav id="nav" aria-label="Tables and tools"></nav>
@@ -154,10 +154,10 @@
   <!-- opens on top of the page, also when a session ends, so nothing half-typed is lost -->
   <dialog id="login" class="login" aria-labelledby="login-title">
     <div class="login-brand">
-      <span class="logo"><i data-i="logo"></i>ClaimDesk <small>Database</small></span>
+      <span class="logo"><i data-i="logo"></i>GlassBox <small>Database</small></span>
       <div>
         <p class="login-line">Every table, as it is right now.</p>
-        <p>For the ops lead, and only while ClaimDesk runs in development.</p>
+        <p>For the ops lead, and only while GlassBox runs in development.</p>
       </div>
     </div>
     <form onsubmit="login(event)">
@@ -241,7 +241,7 @@ async function route() {
   }
   if (now === "sql") $("sql").focus();
   if (now === "check") runCheck();
-  document.title = `${{ table: table && table.name, sql: "Run SQL", check: "Demo data check" }[now]} | ClaimDesk Database`;
+  document.title = `${{ table: table && table.name, sql: "Run SQL", check: "Demo data check" }[now]} | GlassBox Database`;
   renderNav();
 }
 

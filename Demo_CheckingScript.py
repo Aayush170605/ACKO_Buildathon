@@ -1,4 +1,4 @@
-"""ClaimDesk demo checker — our own 'hidden claims', on top of the official practice checker.
+"""GlassBox demo checker — our own 'hidden claims', on top of the official practice checker.
 
 Standard library only, like the kit's checker. Start the backend, then:
   python3 Demo_CheckingScript.py http://localhost:8000

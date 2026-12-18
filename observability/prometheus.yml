@@ -1,0 +1,19 @@
+# Prometheus for GlassBox (CP-25). Started with: docker compose --profile observability up -d
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # The API: one address, but several gunicorn processes behind it. /metrics adds them up.
+  - job_name: api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]
+
+  # Every worker, found by name: with --scale worker=3 the name "worker" has three addresses (W19).
+  - job_name: worker
+    dns_sd_configs:
+      - names: ["worker"]
+        type: A
+        port: 9101
+        refresh_interval: 15s

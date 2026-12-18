@@ -1,4 +1,4 @@
-/* ClaimDesk ops app: the overview, the queue and the activity list.
+/* GlassBox ops app: the overview, the queue and the activity list.
    claim.js has the page of one claim, copilot.js the copilot. The login and the calls to the API: shared/desk.js.
    Icons, windows and small helpers: shared/ui.js. */
 
@@ -69,7 +69,7 @@ function route() {
     view = VIEWS[a] ? a : "needs";
     rank = Number(b) || 0;
   }
-  document.title = `${{ overview: "Overview", claims: VIEWS[view].name, claim: a, activity: "Activity", copilot: "Copilot log", admin: "People and access" }[now]} | ClaimDesk Ops`;
+  document.title = `${{ overview: "Overview", claims: VIEWS[view].name, claim: a, activity: "Activity", copilot: "Copilot log", admin: "People and access" }[now]} | GlassBox Ops`;
   openMenu(false);
   renderNav();
   if (now === "overview") renderOverview();

@@ -32,7 +32,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
-from backend import auth, models, seed  # noqa: E402
+from backend import auth, models, routes, seed  # noqa: E402
 from backend.main import app  # noqa: E402
 
 PASSWORD = "test-password"
@@ -94,6 +94,14 @@ def customer_token(policy_no: str) -> str:
         customer_id = s.get_one(models.Policy, policy_no).customer_id
     assert customer_id
     return auth.make_token(customer_id, "customer")
+
+
+@pytest.fixture
+def filed_on_12_dec(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claims filed without reported_at count as filed on 12 Dec 2026 at noon, the day the test dates were
+    written for. Without it a test claim for 10 Dec is reported late (more than 7 days) from 18 Dec on and goes
+    to manual review instead of the fast track."""
+    monkeypatch.setattr(routes, "now_ist", lambda: "2026-12-12T12:00:00")
 
 
 @pytest.fixture

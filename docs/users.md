@@ -52,7 +52,7 @@ Safety rules:
 
 ## The terminal (the backup)
 
-If nobody can log in as an admin any more, the same changes work from the terminal while ClaimDesk
+If nobody can log in as an admin any more, the same changes work from the terminal while GlassBox
 runs in Docker:
 
 | What you want | Command |
@@ -72,7 +72,7 @@ runs in Docker:
 
 - The rules live in `backend/users.py` and are shared by the page (`backend/admin_users.py`,
   `/api/admin/users`) and the command, so both refuse the same things.
-- The first three logins are created once, when ClaimDesk starts on an empty database (`STAFF` in
+- The first three logins are created once, when GlassBox starts on an empty database (`STAFF` in
   `backend/seed.py`). Editing that list later doesn't change logins that already exist.
 - A new kind of role (say, "claims manager") is a code change: `STAFF_ROLES` and the rules such as
   `Surveyor` in `backend/auth.py`, the table in `docs/rbac.md`, `ROLES` in `shared/desk.js`, `canAct` in

@@ -1,4 +1,4 @@
-# The ClaimDesk API. Build from the repo root: docker build -f backend/Dockerfile .
+# The GlassBox API. Build from the repo root: docker build -f backend/Dockerfile .
 
 FROM python:3.12-slim AS packages
 RUN python -m venv /venv
@@ -22,4 +22,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=5s --timeout=4s --start-period=20s --retries=6 \
   CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
 # the number of workers comes from WEB_CONCURRENCY
-CMD ["gunicorn", "backend.main:app", "-k", "uvicorn_worker.UvicornWorker", "-b", "0.0.0.0:8000", "--worker-tmp-dir", "/dev/shm", "--no-control-socket", "--access-logfile", "-"]
+CMD ["gunicorn", "backend.main:app", "-c", "backend/gunicorn.conf.py", "-k", "uvicorn_worker.UvicornWorker", "-b", "0.0.0.0:8000", "--worker-tmp-dir", "/dev/shm", "--no-control-socket", "--access-logfile", "-"]

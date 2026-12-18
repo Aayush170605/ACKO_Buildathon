@@ -1,0 +1,102 @@
+{
+  "subset": "ci",
+  "cases_in_subset": 20,
+  "n_scored": 11,
+  "n_not_run": 2,
+  "n_missing": 7,
+  "model": "openai/gpt-oss-120b",
+  "temperature": 0.1,
+  "prompt_hash": [
+    "7ed62104013e"
+  ],
+  "decision_agreement_pct": 63.6,
+  "amount_exact_pct": null,
+  "amount_cases": 0,
+  "citation_pct": 72.7,
+  "first_draft_checks_pass_pct": 36.4,
+  "final_checks_pass_pct": 72.7,
+  "runs_without_a_draft": 3,
+  "drafts_refused_for_missing_tools": 10,
+  "tool_calls_mean": 4.55,
+  "tool_calls_p95": 6,
+  "seconds_p50": 99.9,
+  "seconds_p95": 172.5,
+  "tokens_mean": 23013,
+  "prompt_tokens_mean": 22031,
+  "completion_tokens_mean": 982,
+  "by_expected": {
+    "APPROVE": {
+      "n": 0,
+      "agree": 0
+    },
+    "REJECT": {
+      "n": 4,
+      "agree": 2
+    },
+    "REQUEST_DOCUMENTS": {
+      "n": 3,
+      "agree": 3
+    },
+    "ESCALATE_SENIOR": {
+      "n": 4,
+      "agree": 2
+    },
+    "NEED_HUMAN_JUDGEMENT": {
+      "n": 0,
+      "agree": 0
+    }
+  },
+  "confusion": {
+    "APPROVE": {
+      "APPROVE": 0,
+      "REJECT": 0,
+      "REQUEST_DOCUMENTS": 0,
+      "ESCALATE_SENIOR": 0,
+      "NEED_HUMAN_JUDGEMENT": 0,
+      "none": 0
+    },
+    "REJECT": {
+      "APPROVE": 1,
+      "REJECT": 2,
+      "REQUEST_DOCUMENTS": 0,
+      "ESCALATE_SENIOR": 0,
+      "NEED_HUMAN_JUDGEMENT": 0,
+      "none": 1
+    },
+    "REQUEST_DOCUMENTS": {
+      "APPROVE": 0,
+      "REJECT": 0,
+      "REQUEST_DOCUMENTS": 3,
+      "ESCALATE_SENIOR": 0,
+      "NEED_HUMAN_JUDGEMENT": 0,
+      "none": 0
+    },
+    "ESCALATE_SENIOR": {
+      "APPROVE": 0,
+      "REJECT": 0,
+      "REQUEST_DOCUMENTS": 0,
+      "ESCALATE_SENIOR": 2,
+      "NEED_HUMAN_JUDGEMENT": 0,
+      "none": 2
+    },
+    "NEED_HUMAN_JUDGEMENT": {
+      "APPROVE": 0,
+      "REJECT": 0,
+      "REQUEST_DOCUMENTS": 0,
+      "ESCALATE_SENIOR": 0,
+      "NEED_HUMAN_JUDGEMENT": 0,
+      "none": 0
+    }
+  },
+  "not_run": [
+    {
+      "case_id": "EV-029",
+      "error": "Groq's daily token limit for this key is used up. Try again later or use another key."
+    },
+    {
+      "case_id": "EV-034",
+      "error": "Groq's daily token limit for this key is used up. Try again later or use another key."
+    }
+  ],
+  "results_file": "2026-12-17-gpt-oss-120b-ci.jsonl"
+}

@@ -96,6 +96,7 @@ def test_a_number_used_by_hand_is_skipped(api):
     assert [api.ops_lead.post("/api/claims", BASIC).json()["claim_id"] for _ in range(2)] == ["CL-0117", "CL-0119"]
 
 
+@pytest.mark.usefixtures("filed_on_12_dec")
 def test_the_same_id_posted_at_once_leaves_one_complete_claim(api):
     with ThreadPoolExecutor(8) as pool:
         codes = {r.status_code for r in pool.map(lambda _: api.ops_lead.post("/api/claims", {**BASIC, "claim_id": "CL-0500"}), range(8))}

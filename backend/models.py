@@ -1,4 +1,4 @@
-"""SQLAlchemy models for ClaimDesk. The schema itself is owned by the migrations in backend/migrations:
+"""SQLAlchemy models for GlassBox. The schema itself is owned by the migrations in backend/migrations:
 change a model here, then add a migration (alembic revision --autogenerate) and read it before using it."""
 
 from datetime import datetime
@@ -8,6 +8,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -209,6 +210,10 @@ class AgentRun(Base):
     outcome_by: Mapped[str | None] = mapped_column(String, nullable=True)
     outcome_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # tokens sent to the model, all turns
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # tokens it wrote back
+    prompt_hash: Mapped[str] = mapped_column(String, default="", server_default="")  # which instructions (agent.PROMPT_HASH)
+    temperature: Mapped[float | None] = mapped_column(Float, nullable=True)
     job_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # the queue job working on it; no foreign key (W14)
 
     # one review at a time per claim, kept by the database, not by a read before a write

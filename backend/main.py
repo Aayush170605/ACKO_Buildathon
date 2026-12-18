@@ -1,10 +1,12 @@
-"""ClaimDesk backend API.
+"""GlassBox backend API.
 
 With Docker: ./start.sh. Without: alembic upgrade head, python -m backend.seed, then
 uvicorn backend.main:app --port 8000
 """
 
 import logging
+import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -16,7 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import DataError, OperationalError
 from sqlalchemy.orm import Session
 
-from . import models, seed
+from . import metrics, models, seed
 from .accounts import router as accounts_router
 from .admin_users import router as admin_users_router
 from .agent import router as agent_router
@@ -35,7 +37,7 @@ settings.check_api()  # refuse to start without a login secret, or with login sw
 
 # The tables and the first data are not made here: the migrations and `python -m backend.seed` do that.
 # Background work (copilot reviews, emails, the hourly SLA run) is done by the worker: python -m backend.worker
-app = FastAPI(title="ClaimDesk API")
+app = FastAPI(title="GlassBox API")
 app.add_middleware(
     CORSMiddleware,
     # both apps, whether opened as localhost or 127.0.0.1 (they normally go through their own /api proxy)
@@ -43,6 +45,22 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def count_requests(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    """CP-25: time and count every request by its route template, never by its raw path."""
+    t0 = time.perf_counter()
+    code = 500
+    try:
+        response = await call_next(request)
+        code = response.status_code
+        return response
+    finally:
+        route = getattr(request.scope.get("route"), "path", metrics.UNMATCHED)
+        metrics.observe_request(request.method, route, code, time.perf_counter() - t0)
+
+
 app.include_router(auth_router)  # login: /api/auth/*
 app.include_router(api_router)
 app.include_router(db_router)  # /database live DB page + /api/db/*
@@ -88,6 +106,16 @@ def database_away(request: Request, exc: OperationalError) -> JSONResponse:
     """The database is stopped or restarting. Nothing was saved; the pool reconnects by itself once it is back."""
     log.warning("database not answering on %s %s: %s", request.method, request.url.path, type(exc.orig).__name__)
     return JSONResponse({"detail": "The database is not answering. Try again in a moment."}, status_code=503, headers={"Retry-After": "5"})
+
+
+# ---------- metrics ----------
+
+
+@app.get("/metrics", dependencies=[Public], include_in_schema=False)
+def prometheus_metrics() -> Response:
+    """For Prometheus, inside the Compose network. nginx never forwards it, so it isn't on :3000 or :3001."""
+    body, content_type = metrics.exposition()
+    return Response(body, media_type=content_type)
 
 
 # ---------- health ----------
